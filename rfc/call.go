@@ -256,6 +256,7 @@ func encodeImport(p classicrfc.FunintParameter, val any, resolve structResolver)
 }
 
 func encodeScalar(p classicrfc.FunintParameter, val any) ([]byte, error) {
+	p = withFlagExid(p)
 	n := int(p.InternalLength)
 	switch p.Exid {
 	case "C":
@@ -318,6 +319,17 @@ func encodeScalar(p classicrfc.FunintParameter, val any) ([]byte, error) {
 		}
 		return b, nil
 	}
+}
+
+// withFlagExid gives a scalar the system describes with neither EXID nor length --
+// a parameter typed with a data element such as STMS_FLAG -- the type of a flag:
+// one Unicode character.
+func withFlagExid(p classicrfc.FunintParameter) classicrfc.FunintParameter {
+	if strings.TrimSpace(p.Exid) == "" && p.InternalLength == 0 {
+		p.Exid = "C"
+		p.InternalLength = 2
+	}
+	return p
 }
 
 // scalarFieldDef builds a single-field structure definition so a scalar whose
@@ -482,6 +494,7 @@ func defNeedsXrfc(def rfctypes.RfcStructureDefinition) bool {
 }
 
 func decodeScalar(p classicrfc.FunintParameter, b []byte) (any, error) {
+	p = withFlagExid(p)
 	n := int(p.InternalLength)
 	switch p.Exid {
 	case "C", "N":
