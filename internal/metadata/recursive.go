@@ -375,6 +375,61 @@ func snapshotFunctionIdentity(rows *[]FunctionRow, b *budget) *FunctionIdentity 
 	}
 }
 
+// withoutFieldReferenceRows drops the rows SAP adds for a scalar parameter typed
+// with LIKE structure-field (for example I_NAME LIKE SY-REPID): one row per
+// referenced field under the structure's name, with TABLENGTH 0 and no
+// TIMESTAMP. They describe no type a parameter needs, since a scalar travels by
+// its own internal type. A group is dropped only when every row has that shape
+// and names a field a scalar parameter references; anything else is kept and
+// validated as before. The second result holds the dropped structure-field
+// pairs, keyed "STRUCTURE\x00FIELD".
+func withoutFieldReferenceRows(rows []TypeRowInput, params *[]ParameterRowInput) ([]TypeRowInput, map[string]bool) {
+	dropped := map[string]bool{}
+	if params == nil {
+		return rows, dropped
+	}
+	scalarRefs := map[string]bool{}
+	for _, p := range *params {
+		if p.FieldName != "" && p.Exid != "u" && p.Exid != "v" && p.Exid != "h" {
+			scalarRefs[p.TabName+"\x00"+p.FieldName] = true
+		}
+	}
+	if len(scalarRefs) == 0 {
+		return rows, dropped
+	}
+	isReference := func(r TypeRowInput) bool {
+		return r.Timestamp == "" && isZeroCount(r.TabLength) && isZeroCount(r.TabLengthUC) &&
+			scalarRefs[r.TypeName+"\x00"+r.FieldName]
+	}
+	out := make([]TypeRowInput, 0, len(rows))
+	for start := 0; start < len(rows); {
+		end := start + 1
+		for end < len(rows) && rows[end].TypeName == rows[start].TypeName {
+			end++
+		}
+		reference := true
+		for _, r := range rows[start:end] {
+			if !isReference(r) {
+				reference = false
+				break
+			}
+		}
+		if reference {
+			for _, r := range rows[start:end] {
+				dropped[r.TypeName+"\x00"+r.FieldName] = true
+			}
+		} else {
+			out = append(out, rows[start:end]...)
+		}
+		start = end
+	}
+	return out, dropped
+}
+
+func isZeroCount(s string) bool {
+	return numericPattern.MatchString(s) && strings.Trim(s, "0") == ""
+}
+
 func snapshotTypeRows(rows []TypeRowInput, b *budget) []typeRow {
 	b.addRows(len(rows), "DATATYPESCONT")
 	result := make([]typeRow, 0, len(rows))
@@ -718,7 +773,7 @@ func resolveFieldPath(node provNode, fieldPath string, byName map[string]provNod
 	return reference
 }
 
-func provisionalParameters(rows []parameterRow, indirectRows []indirectRow, nodes []provNode, limits Limits) ([]provParameter, []string, int) {
+func provisionalParameters(rows []parameterRow, indirectRows []indirectRow, nodes []provNode, fieldReferences map[string]bool, limits Limits) ([]provParameter, []string, int) {
 	byName := map[string]provNode{}
 	fieldsByNode := map[string]map[string]provField{}
 	for _, node := range nodes {
@@ -792,6 +847,11 @@ func provisionalParameters(rows []parameterRow, indirectRows []indirectRow, node
 				}
 				owner, ok := byName[row.tableName]
 				if !ok {
+					if fieldReferences[row.tableName+"\x00"+row.fieldPath] {
+						// This LIKE reference's own row was dropped: the
+						// scalar needs no type node.
+						return provReference{}, false
+					}
 					reject("FOREIGN_TYPE_REFERENCE", path)
 				}
 				addRoot(row.tableName)
@@ -1229,14 +1289,15 @@ func Normalize(input Input, opts *Options) (g Graph, err error) {
 
 	identityWasProvided := input.FunctionNames != nil
 	functionIdentity := snapshotFunctionIdentity(input.FunctionNames, b)
-	typeRows := snapshotTypeRows(input.DataTypesCont, b)
+	typeInput, fieldReferences := withoutFieldReferenceRows(input.DataTypesCont, input.Parameters)
+	typeRows := snapshotTypeRows(typeInput, b)
 	indirectRows := snapshotIndirectRows(input.IndirectTypes, b)
 	parameterRows := snapshotParameterRows(input.Parameters, b)
 	validateFunctionIdentity(functionIdentity, identityWasProvided, parameterRows)
 
 	provisionalNodes := refineTableNodeKinds(buildNodes(typeRows, limits), parameterRows, indirectRows)
 	validateNodeTargets(provisionalNodes)
-	paramValues, paramRoots, totalEdges := provisionalParameters(parameterRows, indirectRows, provisionalNodes, limits)
+	paramValues, paramRoots, totalEdges := provisionalParameters(parameterRows, indirectRows, provisionalNodes, fieldReferences, limits)
 
 	nodeNames := map[string]bool{}
 	for _, n := range provisionalNodes {
