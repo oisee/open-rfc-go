@@ -83,6 +83,32 @@ func TestDecodeFunctionInterfaceResult(t *testing.T) {
 	}
 }
 
+// SAP_BASIS 700 omits the outputs its RFC_GET_FUNCTION_INTERFACE does not
+// declare: no REMOTE_BASXML_SUPPORTED / REMOTE_CALL / UPDATE_TASK scalars and
+// no RESUMABLE_EXCEPTIONS table. Only PARAMS is mandatory.
+func TestDecodeFunctionInterfaceBasis700Shape(t *testing.T) {
+	fields := []cpic.Field{
+		fldm(cpic.TagTableName, u16m("PARAMS")), fldm(cpic.TagTableHeader, tableHeader(classicrfc.RfcFunintUnicodeRowLength, 2)),
+		fldm(cpic.TagTableContent, funintRow("I", "REQUTEXT", "C", 255, "")),
+		fldm(cpic.TagTableContent, funintRow("X", "SYSTEM_FAILURE", "C", 0, "")),
+		fldm(cpic.TagEnd, nil),
+	}
+	iface, err := DecodeRfcFunctionInterfaceResult("STFC_CONNECTION", fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iface.RemoteBasxmlSupported || iface.RemoteCall != "" || iface.UpdateTask || iface.ResumableExceptionRowCount != 0 {
+		t.Fatalf("absent outputs must decode as not reported: %+v", iface)
+	}
+	if len(iface.Parameters) != 1 || len(iface.Exceptions) != 1 {
+		t.Fatalf("params = %+v exceptions = %+v", iface.Parameters, iface.Exceptions)
+	}
+	withoutParams := []cpic.Field{fldm(cpic.TagEnd, nil)}
+	if _, err := DecodeRfcFunctionInterfaceResult("F", withoutParams); err == nil || !strings.Contains(err.Error(), "lacks PARAMS") {
+		t.Fatalf("missing PARAMS must still fail: %v", err)
+	}
+}
+
 func TestFunctionInterfaceRejectsNarrowParams(t *testing.T) {
 	fields := []cpic.Field{
 		fldm(cpic.TagParameterName, u16m("REMOTE_BASXML_SUPPORTED")), fldm(cpic.TagParameterValue, classicMustChar("", 1)),

@@ -38,6 +38,41 @@ var initialErrorPreambleTags = []uint16{
 	uint16(TagDestination), uint16(TagProgram), uint16(TagResponseStart),
 }
 
+// initialErrorPreambleOptionalTags are the controls observed inside the error
+// preamble of a code page 1100 refusal (kernel 753, SAP_BASIS 750), with their
+// exact widths: 0x0161 after the capabilities, 0x0020/0x0021 after the client
+// address (the success grammar carries the latter two at 92/20 bytes; the
+// single-byte refusal at 46/10). Each may appear at most once, after the
+// capabilities and before ResponseStart. A UTF-16 refusal carrying them has
+// not been observed, so there they stay unsupported.
+var initialErrorPreambleOptionalTags = map[uint16]int{
+	uint16(TagLogonStatus): 1,
+	0x0020:                 46,
+	0x0021:                 10,
+}
+
+// matchErrorPreamble checks that the required preamble tags appear in order
+// and returns the index of the closing ResponseStart field. Only a code page
+// 1100 refusal may carry the known optional controls between them, each at
+// its exact width.
+func matchErrorPreamble(fields []Field, singleByte bool) (int, bool) {
+	next := 0
+	for i, f := range fields {
+		if f.Tag == initialErrorPreambleTags[next] {
+			next++
+			if next == len(initialErrorPreambleTags) {
+				return i, true
+			}
+			continue
+		}
+		width, ok := initialErrorPreambleOptionalTags[f.Tag]
+		if !singleByte || !ok || next < 2 || countTag(fields, f.Tag) != 1 || len(f.Value) != width {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
 var initialRegularResponseTags = map[uint16]bool{
 	uint16(TagStart): true, uint16(TagProtocolVersion): true, uint16(TagCapabilities): true,
 	uint16(TagLogonStatus): true, uint16(TagUnresolved0420): true, initialCpicUnresolved0450: true,
@@ -337,8 +372,12 @@ func DecodeInitialLogonResponse(data []byte) (DecodedInitialLogonResponse, error
 	negotiated := binary.BigEndian.Uint32(protocol.Value)
 
 	if isError {
-		if len(decoded.Fields) <= len(initialErrorPreambleTags)+1 || !preambleMatches(decoded.Fields, initialErrorPreambleTags) ||
-			len(decoded.Fields[len(initialErrorPreambleTags)-1].Value) != 0 {
+		singleByte, supported := errorReplyCodePage(decoded.Fields)
+		if !supported {
+			return zero, failParse("error-codepage", "initial CPIC logon error response states an unsupported single-byte code page")
+		}
+		responseStart, ok := matchErrorPreamble(decoded.Fields, singleByte)
+		if !ok || len(decoded.Fields) <= responseStart+2 || len(decoded.Fields[responseStart].Value) != 0 {
 			return zero, failParse("error-preamble", "initial CPIC logon error response has an invalid preamble")
 		}
 		for _, tag := range initialErrorPreambleTags {
@@ -346,7 +385,21 @@ func DecodeInitialLogonResponse(data []byte) (DecodedInitialLogonResponse, error
 				return zero, failParse("error-preamble", "initial CPIC logon error response has duplicate preamble fields")
 			}
 		}
-		envelope, err := rfcerr.Decode(toRfcErrFields(decoded.Fields), rfcerr.DecodeOptions{AdditionalAllowedTags: initialErrorPreambleTags})
+		for _, f := range decoded.Fields[responseStart+1:] {
+			if _, optional := initialErrorPreambleOptionalTags[f.Tag]; optional {
+				return zero, failParse("error-preamble", "initial CPIC logon error response carries a preamble control after ResponseStart")
+			}
+		}
+		// matchErrorPreamble and the loop above confine the optional controls to
+		// the preamble, each at most once, so the envelope may tolerate them.
+		allowed := append([]uint16{}, initialErrorPreambleTags...)
+		for tag := range initialErrorPreambleOptionalTags {
+			allowed = append(allowed, tag)
+		}
+		envelope, err := rfcerr.Decode(toRfcErrFields(decoded.Fields), rfcerr.DecodeOptions{
+			AdditionalAllowedTags: allowed,
+			SingleByteText:        singleByte,
+		})
 		if err != nil {
 			return zero, wrapParse("error-envelope", err)
 		}
@@ -499,9 +552,35 @@ func filterTag(fields []Field, tag uint16) []Field {
 	return out
 }
 
-func preambleMatches(fields []Field, tags []uint16) bool {
-	for i, tag := range tags {
-		if i >= len(fields) || fields[i].Tag != tag {
+// singleByteCodePage1100 is the only single-byte code page a refused logon
+// has been observed in (kernel 753). Its texts are ISO 8859-1.
+var singleByteCodePage1100 = []byte("1100")
+
+// errorReplyCodePage classifies the code page a refused logon states, and so
+// the encoding of its text facts. A refusal names it in four characters; on
+// kernel 753 it was "1100" with single-byte (ISO 8859-1) texts. "41xx" (the
+// UTF-16 family) and a value that is not four digits keep the UTF-16LE texts
+// every earlier reply used. Any other four-digit code page cannot be decoded
+// faithfully, so the reply fails closed instead of yielding mis-decoded text.
+func errorReplyCodePage(fields []Field) (singleByte, supported bool) {
+	for _, f := range fields {
+		if f.Tag != uint16(TagSystemCodePage) {
+			continue
+		}
+		if len(f.Value) != 4 || !allDigits(f.Value) {
+			return false, true
+		}
+		if bytes.Equal(f.Value, singleByteCodePage1100) {
+			return true, true
+		}
+		return false, f.Value[0] == '4' && f.Value[1] == '1'
+	}
+	return false, true
+}
+
+func allDigits(b []byte) bool {
+	for _, c := range b {
+		if c < '0' || c > '9' {
 			return false
 		}
 	}

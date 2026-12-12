@@ -176,6 +176,34 @@ func TestGrammarUnknownTagFailsClosed(t *testing.T) {
 	}
 }
 
+// Kernel 722 (SAP_BASIS 700) echoes the logon user (tag 0x0150) unpadded:
+// 12 bytes for a six-character user, where newer kernels send all 24.
+func TestGrammarAdmitsUnpaddedUserEcho(t *testing.T) {
+	for _, width := range []int{2, 12, 22, 24} {
+		fields := compositeFields(t, defaultPOpts(), false, 80)
+		for i := range fields {
+			if fields[i].Tag == 0x0150 {
+				fields[i] = gfield(Tag(0x0150), width)
+			}
+		}
+		d, err := DecodeInitialLogonResponse(respG(t, fields, regularPrefixHex))
+		if err != nil || !d.Success {
+			t.Fatalf("user echo of %d bytes: %+v, %v", width, d, err)
+		}
+	}
+	for _, width := range []int{0, 26} {
+		fields := compositeFields(t, defaultPOpts(), false, 80)
+		for i := range fields {
+			if fields[i].Tag == 0x0150 {
+				fields[i] = gfield(Tag(0x0150), width)
+			}
+		}
+		if _, err := DecodeInitialLogonResponse(respG(t, fields, regularPrefixHex)); err == nil {
+			t.Fatalf("user echo of %d bytes accepted", width)
+		}
+	}
+}
+
 func TestGrammarControlCoordinatesExactWidths(t *testing.T) {
 	cases := []struct {
 		tag Tag
@@ -274,6 +302,110 @@ func TestGrammarErrorClassRejectionKeepsMessageIdentity(t *testing.T) {
 	}
 	if d.Rejection.MessageClass != "00" || d.Rejection.MessageType != "E" || d.Rejection.MessageNumber != "054" {
 		t.Fatalf("rejection = %+v", d.Rejection)
+	}
+}
+
+// Kernel 753 (SAP_BASIS 750) refuses a logon with optional controls inside the
+// error preamble (0x0161 after the capabilities, 0x0020/0x0021 after the client
+// address) and states code page "1100" in four single-byte characters, with
+// the message text single-byte as well. Field shape from a live capture of a
+// wrong-password logon; values are synthetic.
+func kernel753RefusalFields(t *testing.T, text []byte, codePage []byte) []Field {
+	return []Field{
+		fld(TagProtocolVersion, hx(t, "00000e0b")), gfield(TagCapabilities, 11), fld(TagLogonStatus, []byte{0}),
+		fld(TagSystemCodePage, codePage), gfield(TagClientAddress, 15), gfield(Tag(0x0020), 46), gfield(Tag(0x0021), 10),
+		gfield(TagPartnerSystem, 14), gfield(TagPartnerHost, 13), gfield(TagConnectionType, 1),
+		gfield(TagKernelPatch, 4), gfield(TagKernelRelease, 4), gfield(TagDestination, 9), gfield(TagProgram, 8),
+		gfield(TagResponseStart, 0), fld(tagAbapErrorMessage, text), gfield(TagEnd, 0),
+	}
+}
+
+func TestGrammarErrorRejectionWithOptionalControlsSingleByte(t *testing.T) {
+	const msg = "Name or password is incorrect (repeat logon)"
+	d, err := DecodeInitialLogonResponse(respG(t, kernel753RefusalFields(t, []byte(msg), []byte("1100")), errorPrefixHex))
+	if err != nil || d.Success || d.Rejection == nil {
+		t.Fatalf("decoded = %+v, %v", d, err)
+	}
+	if d.Rejection.Text != msg {
+		t.Fatalf("rejection text = %q, want %q", d.Rejection.Text, msg)
+	}
+}
+
+// The optional controls were observed only in a code page 1100 refusal; a
+// UTF-16 refusal carrying them is unobserved and keeps failing closed.
+func TestGrammarErrorRejectionOptionalControlsOnlyInSingleByteReply(t *testing.T) {
+	fields := kernel753RefusalFields(t, utf16leBytes("Name or password is incorrect"), utf16leBytes("4103"))
+	if _, err := DecodeInitialLogonResponse(respG(t, fields, errorPrefixHex)); err == nil || !strings.Contains(err.Error(), "invalid preamble") {
+		t.Fatalf("UTF-16 refusal with optional controls = %v", err)
+	}
+}
+
+// A refusal stating its code page as four ASCII characters of the UTF-16
+// family keeps UTF-16LE texts.
+func TestGrammarErrorRejectionFourCharacterUTF16CodePage(t *testing.T) {
+	fields := []Field{
+		fld(TagProtocolVersion, hx(t, "00000e0b")), gfield(TagCapabilities, 11), fld(TagSystemCodePage, []byte("4103")),
+		gfield(TagClientAddress, 15), gfield(TagPartnerSystem, 9), gfield(TagPartnerHost, 17),
+		gfield(TagConnectionType, 1), gfield(TagKernelPatch, 4), gfield(TagKernelRelease, 4),
+		gfield(TagDestination, 10), gfield(TagProgram, 8), gfield(TagResponseStart, 0),
+		fld(tagAbapErrorMessage, utf16leBytes("Rejected")), gfield(TagEnd, 0),
+	}
+	d, err := DecodeInitialLogonResponse(respG(t, fields, errorPrefixHex))
+	if err != nil || d.Rejection == nil || d.Rejection.Text != "Rejected" {
+		t.Fatalf("decoded = %+v, %v", d, err)
+	}
+}
+
+func TestGrammarErrorRejectionSingleByteFailsClosed(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     []byte
+		codePage string
+		substr   string
+	}{
+		{"unsupported single-byte code page", []byte("Rejected"), "1500", "unsupported single-byte code page"},
+		{"C0 control byte", []byte("Bad\x07text"), "1100", "control byte"},
+		{"C1 control byte", []byte("Bad\x85text"), "1100", "control byte"},
+		{"embedded NUL", []byte("Bad\x00text"), "1100", "NUL"},
+	}
+	for _, c := range cases {
+		_, err := DecodeInitialLogonResponse(respG(t, kernel753RefusalFields(t, c.text, []byte(c.codePage)), errorPrefixHex))
+		if err == nil || !strings.Contains(err.Error(), c.substr) {
+			t.Fatalf("%s = %v", c.name, err)
+		}
+	}
+	// Latin-1 letters above 0x9f are text, not control bytes.
+	d, err := DecodeInitialLogonResponse(respG(t, kernel753RefusalFields(t, []byte("Kennwort ung\xfcltig"), []byte("1100")), errorPrefixHex))
+	if err != nil || d.Rejection == nil || d.Rejection.Text != "Kennwort ungültig" {
+		t.Fatalf("latin-1 text = %+v, %v", d, err)
+	}
+}
+
+func TestGrammarErrorPreambleRejectsMalformedControls(t *testing.T) {
+	base := kernel753RefusalFields(t, []byte("x"), []byte("1100"))
+	// base: 0 protocol, 1 capabilities, 2 logon status, 3 code page,
+	// 4 client address, 5 0x0020, 6 0x0021, 7..13 required, 14 ResponseStart,
+	// 15 message, 16 End.
+	without := func(i int) []Field { return append(clone(base[:i]), base[i+1:]...) }
+	insertAt := func(i int, f Field) []Field { return append(append(clone(base[:i]), f), base[i:]...) }
+	replace := func(i int, f Field) []Field { out := clone(base); out[i] = f; return out }
+	cases := []struct {
+		name   string
+		fields []Field
+	}{
+		{"duplicate optional control", insertAt(6, gfield(Tag(0x0020), 46))},
+		{"unknown control", insertAt(6, gfield(Tag(0x0999), 4))},
+		{"0x0020 at the UTF-16 width", replace(5, gfield(Tag(0x0020), 92))},
+		{"0x0021 at a wrong width", replace(6, gfield(Tag(0x0021), 11))},
+		{"logon status of two bytes", replace(2, gfield(TagLogonStatus, 2))},
+		{"optional control before the capabilities", insertAt(1, gfield(Tag(0x0021), 10))},
+		{"optional control after ResponseStart", append(without(6)[:14], append([]Field{gfield(Tag(0x0021), 10)}, without(6)[14:]...)...)},
+		{"missing required partner host", without(8)},
+	}
+	for _, c := range cases {
+		if _, err := DecodeInitialLogonResponse(respG(t, c.fields, errorPrefixHex)); err == nil {
+			t.Fatalf("%s accepted", c.name)
+		}
 	}
 }
 

@@ -29,6 +29,64 @@ type IncomingDataOperationInfo struct {
 	ConnectionIndex    uint16
 }
 
+// Info4Streaming is the info4 header bit a gateway sets when it streams a
+// multi-fragment reply on its own.
+const Info4Streaming = 0x02
+
+// IsPulledFragment reports whether an incoming data record is a non-final
+// fragment the gateway will not follow up until the client asks for more.
+//
+// A reply longer than one 28,000-byte fragment arrives as non-final records
+// (vector F_V_RECEIVE only: 0x08 on the opening F_SAP_SEND, 0x00 on F_RECEIVE
+// continuations; header timeout -1) closed by a final one (vector 0x0c,
+// positive timeout). Both observed kernels mark the non-final records the same
+// way and differ only in info4:
+//
+//   - kernel 753 (SAP_BASIS 750) sets Info4Streaming and sends the next
+//     fragment unprompted; an extra client F_RECEIVE there makes the gateway
+//     deallocate the conversation after the reply;
+//   - kernel 722 (SAP_BASIS 700) leaves it clear and waits for one client
+//     F_RECEIVE per fragment.
+//
+// So a fragment is pulled only when it is non-final, carries timeout -1, has
+// data, and the streaming bit is clear.
+//
+// This is an observation about two kernels, not a documented protocol rule. A
+// kernel that streams without setting the bit would see one surplus receive
+// per fragment (and deallocate after the reply); one that waits but sets the
+// bit would leave the call to time out. Callers therefore decide once per
+// reply, on its opening fragment, and refuse a reply whose fragments disagree
+// (see IsNonFinalDataFragment).
+func IsPulledFragment(header Header, recordLength int) bool {
+	return IsNonFinalDataFragment(header, recordLength) &&
+		header.Timeout == -1 &&
+		header.Info4&Info4Streaming == 0
+}
+
+// IsNonFinalDataFragment reports whether a record is a data fragment that
+// carries data and leaves the reply open.
+func IsNonFinalDataFragment(header Header, recordLength int) bool {
+	isData := header.FunctionCode == FuncSapSend || header.FunctionCode == FuncReceive
+	return isData && header.Vector&VectorEndOfMessage == 0 && recordLength > RecordHeaderLength
+}
+
+// EncodeReceiveRequest encodes the empty F_RECEIVE a client sends to pull the
+// next fragment of a reply (see IsPulledFragment). It has exactly the shape of
+// the streamed-request F_RECEIVE terminator: info 1, vector 0, no SAP
+// parameters, and the async data-operation info declaring a 28,000-byte
+// receive buffer at offset 2, communication index 0xffff and the session's
+// connection index. One request pulls one fragment; a receive the gateway does
+// not expect fails with APPC return code 25 (CM_PROGRAM_STATE_CHECK).
+func EncodeReceiveRequest(conversationID []byte, connectionIndex uint16) ([]byte, error) {
+	operationInfo, err := encodeAsyncDataInfo(MaxApplicationDataFragmentLength, 0xffff, connectionIndex)
+	if err != nil {
+		return nil, err
+	}
+	info, vector := uint8(1), uint8(0)
+	return encodeRecord(FuncReceive, RecordHeaderInput{ConversationID: conversationID, Info: &info, Vector: &vector},
+		operationInfo, 0, nil, "APPC receive request")
+}
+
 func encodeAsyncDataInfo(dataLength int, communicationIndex, connectionIndex uint16) ([]byte, error) {
 	if dataLength < 1 || dataLength > MaxApplicationDataFragmentLength {
 		return nil, fmt.Errorf("%w: async APPC data length must be an integer in 1..%d", ErrRange, MaxApplicationDataFragmentLength)
