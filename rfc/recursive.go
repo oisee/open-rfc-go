@@ -139,6 +139,9 @@ func (c *Client) planLayoutOn(ctx context.Context, sess *lifecycle.Managed, ifac
 	if len(unresolved) == 0 {
 		return nil
 	}
+	if plan := c.elementaryLinePlanOn(ctx, sess, iface, unresolved); plan != nil {
+		return plan
+	}
 	graph, err := c.recursiveGraphOn(ctx, sess, iface.Name)
 	if err != nil {
 		// No recursive metadata available — leave the flat path to report the
@@ -157,6 +160,74 @@ func (c *Client) planLayoutOn(ctx context.Context, sess *lifecycle.Managed, ifac
 		return nil
 	}
 	return plan
+}
+
+// elementaryLinePlanOn covers a function whose only non-flat parameters are
+// exported table types with an elementary line (a table of CHAR lines, for
+// example), from RFC_GET_STRUCTURE_DEFINITION alone, and so skips
+// RFC_METADATA_GET. On SAP_BASIS 700 that call short-dumps for at least one
+// such function (SIW_RFC_READ_REPORT) and ends the conversation. Returns nil,
+// leaving the recursive graph to decide, when any parameter needs more.
+// Importing and changing parameters are left to the graph: only decoding has
+// been observed on this path.
+func (c *Client) elementaryLinePlanOn(ctx context.Context, sess *lifecycle.Managed, iface metadata.RfcFunctionInterface, unresolved []classicrfc.FunintParameter) *layoutPlan {
+	params := make([]metadata.ElementaryLineParameter, 0, len(unresolved))
+	for _, p := range unresolved {
+		if p.Exid != "h" || p.ParameterClass != "E" {
+			return nil
+		}
+		line, ok := c.elementaryLineOn(ctx, sess, p.TableName)
+		if !ok {
+			return nil
+		}
+		params = append(params, metadata.ElementaryLineParameter{Name: p.ParameterName, Class: p.ParameterClass, Line: line})
+	}
+	graph := metadata.ElementaryLineGraph(iface.Name, params)
+	plan := &layoutPlan{graph: graph, recursive: map[string]xrfc.ResolvedParameter{}}
+	for _, p := range unresolved {
+		rp, needed, err := xrfc.ResolveParameter(graph, p)
+		if err != nil || !needed {
+			return nil
+		}
+		plan.recursive[p.ParameterName] = rp
+	}
+	return plan
+}
+
+// lineEntry caches whether a table type has an elementary line.
+type lineEntry struct {
+	line metadata.ElementaryLine
+	ok   bool
+}
+
+// elementaryLineOn asks RFC_GET_STRUCTURE_DEFINITION whether a table type's
+// line is a data element, cached per client. A transport failure is not
+// cached; it says nothing about the type.
+func (c *Client) elementaryLineOn(ctx context.Context, sess *lifecycle.Managed, tableType string) (metadata.ElementaryLine, bool) {
+	c.mu.Lock()
+	e, cached := c.lineCache[tableType]
+	c.mu.Unlock()
+	if cached {
+		return e.line, e.ok
+	}
+	req, err := metadata.BuildRfcGetStructureDefinitionRequest(tableType)
+	if err != nil {
+		return metadata.ElementaryLine{}, false
+	}
+	res, err := sess.CallRaw(ctx, req)
+	if err != nil {
+		return metadata.ElementaryLine{}, false
+	}
+	if exceptionFromEnvelope(res.Envelope) == nil {
+		e.line, e.ok, err = metadata.ElementaryLineOf(tableType, res.Fields)
+		if err != nil {
+			e = lineEntry{}
+		}
+	}
+	c.mu.Lock()
+	c.lineCache[tableType] = e
+	c.mu.Unlock()
+	return e.line, e.ok
 }
 
 // recursiveGraphOn returns the normalized RFC_METADATA_GET type graph for one

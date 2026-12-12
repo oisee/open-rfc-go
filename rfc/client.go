@@ -71,6 +71,9 @@ type Client struct {
 	// graphCache holds normalized RFC_METADATA_GET type graphs (and the
 	// failure to obtain one) per function module — see recursive.go.
 	graphCache map[string]graphEntry
+	// lineCache records which table types have an elementary line (see
+	// elementaryLinePlanOn in recursive.go).
+	lineCache map[string]lineEntry
 }
 
 // Open dials the destination, establishes a pool of authenticated sessions, and
@@ -131,6 +134,7 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 		fnCache:     map[string]metadata.RfcFunctionInterface{},
 		structCache: map[string]rfctypes.RfcStructureDefinition{},
 		graphCache:  map[string]graphEntry{},
+		lineCache:   map[string]lineEntry{},
 	}
 	// Fail fast: prove the destination works before returning.
 	lease, err := p.Acquire(ctx)
