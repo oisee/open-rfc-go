@@ -28,7 +28,12 @@ func exact(tag uint16, n int, optional bool) grammarCoordinate {
 	return grammarCoordinate{tag: tag, byteLength: n, hasByteLength: true, optional: optional}
 }
 func bounded(tag uint16, optional bool) grammarCoordinate {
-	return grammarCoordinate{tag: tag, maxByteLength: initialMaxTextCoordinateByteLength, optional: optional}
+	return boundedTo(tag, initialMaxTextCoordinateByteLength, optional)
+}
+
+// boundedTo admits a text coordinate of 1..maxByteLength bytes.
+func boundedTo(tag uint16, maxByteLength int, optional bool) grammarCoordinate {
+	return grammarCoordinate{tag: tag, maxByteLength: maxByteLength, optional: optional}
 }
 
 var initialRichPreambleGrammar = []grammarCoordinate{
@@ -50,7 +55,10 @@ var initialRichPreambleGrammar = []grammarCoordinate{
 	exact(uint16(TagKernelRelease), 8, false),
 	bounded(uint16(TagDestination), true),
 	bounded(uint16(TagProgram), false),
-	exact(0x0150, 24, false),
+	// The logon user echo (CHAR12, UTF-16). Kernel 722 (SAP_BASIS 700) sends it
+	// unpadded, 12 bytes for a six-character user, where newer kernels pad it
+	// to the full 24 bytes. The grammar bounds the width instead of pinning it.
+	boundedTo(0x0150, 24, false),
 	exact(0x0151, 6, false),
 	exact(0x0152, 2, false),
 }

@@ -55,13 +55,14 @@ func BuildRfcGetFunctionInterfaceRequest(functionName string) ([]byte, error) {
 	})
 }
 
-func requiredScalar(scalars []classicrfc.Scalar, name, context string) ([]byte, error) {
+// optionalScalar returns a scalar output the server may omit on older releases.
+func optionalScalar(scalars []classicrfc.Scalar, name string) ([]byte, bool) {
 	for _, s := range scalars {
 		if s.Name == name {
-			return s.Value, nil
+			return s.Value, true
 		}
 	}
-	return nil, fmt.Errorf("%w: %s response lacks scalar %s", ErrFunctionInterface, context, name)
+	return nil, false
 }
 
 func decodeFlag(value []byte, name string) (bool, error) {
@@ -97,8 +98,12 @@ func DecodeRfcFunctionInterfaceResult(functionName string, fields []cpic.Field) 
 	if params.RowByteLength < classicrfc.RfcFunintUnicodeRowLength {
 		return zero, fmt.Errorf("%w: PARAMS row width is %d; expected at least %d", ErrFunctionInterface, params.RowByteLength, classicrfc.RfcFunintUnicodeRowLength)
 	}
+	// RESUMABLE_EXCEPTIONS (and the three scalars below) are absent from
+	// RFC_GET_FUNCTION_INTERFACE on SAP_BASIS 700: the server omits outputs
+	// its interface does not declare. Absence means "none reported", not a
+	// malformed answer; PARAMS remains mandatory.
 	if resumable == nil {
-		return zero, fmt.Errorf("%w: response lacks RESUMABLE_EXCEPTIONS table", ErrFunctionInterface)
+		resumable = &classicrfc.Table{Name: "RESUMABLE_EXCEPTIONS"}
 	}
 
 	var parameters []classicrfc.FunintParameter
@@ -115,29 +120,29 @@ func DecodeRfcFunctionInterfaceResult(functionName string, fields []cpic.Field) 
 		}
 	}
 
-	basxml, err := requiredScalar(result.Scalars, "REMOTE_BASXML_SUPPORTED", "RFC_GET_FUNCTION_INTERFACE")
-	if err != nil {
-		return zero, err
+	remoteBasxml := false
+	if basxml, ok := optionalScalar(result.Scalars, "REMOTE_BASXML_SUPPORTED"); ok {
+		var err error
+		remoteBasxml, err = decodeFlag(basxml, "REMOTE_BASXML_SUPPORTED")
+		if err != nil {
+			return zero, err
+		}
 	}
-	remoteBasxml, err := decodeFlag(basxml, "REMOTE_BASXML_SUPPORTED")
-	if err != nil {
-		return zero, err
+	remoteCall := "" // empty: the system did not report it
+	if v, ok := optionalScalar(result.Scalars, "REMOTE_CALL"); ok {
+		var err error
+		remoteCall, err = classicrfc.DecodeAbapChar(v, 1)
+		if err != nil {
+			return zero, err
+		}
 	}
-	remoteCallVal, err := requiredScalar(result.Scalars, "REMOTE_CALL", "RFC_GET_FUNCTION_INTERFACE")
-	if err != nil {
-		return zero, err
-	}
-	remoteCall, err := classicrfc.DecodeAbapChar(remoteCallVal, 1)
-	if err != nil {
-		return zero, err
-	}
-	updateTaskVal, err := requiredScalar(result.Scalars, "UPDATE_TASK", "RFC_GET_FUNCTION_INTERFACE")
-	if err != nil {
-		return zero, err
-	}
-	updateTask, err := decodeFlag(updateTaskVal, "UPDATE_TASK")
-	if err != nil {
-		return zero, err
+	updateTask := false
+	if v, ok := optionalScalar(result.Scalars, "UPDATE_TASK"); ok {
+		var err error
+		updateTask, err = decodeFlag(v, "UPDATE_TASK")
+		if err != nil {
+			return zero, err
+		}
 	}
 	return RfcFunctionInterface{
 		Name:                       functionName,
