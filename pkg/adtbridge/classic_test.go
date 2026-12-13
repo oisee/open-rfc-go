@@ -92,6 +92,17 @@ func TestDemoClassicLogonIsOnePerConnection(t *testing.T) {
 			t.Fatalf("Eclipse logon after classic logon received %d bytes", len(b))
 		}
 	})
+	t.Run("classic-after-classic", func(t *testing.T) {
+		c := session(t, Options{Backend: Backend{URL: backend.URL}})
+		send(t, c, appc(3, 1444))
+		if _, err := receive(c); err != nil {
+			t.Fatalf("demo CPIC-init refused: %v", err)
+		}
+		send(t, c, appc(3, 1444))
+		if b, err := receive(c); err == nil {
+			t.Fatalf("second CPIC-init received %d bytes", len(b))
+		}
+	})
 	t.Run("classic-after-eclipse", func(t *testing.T) {
 		c := session(t, Options{Backend: Backend{URL: backend.URL}})
 		send(t, c, data(logon(t, "anything", "probe")))

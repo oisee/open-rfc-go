@@ -98,11 +98,12 @@ func ServeConscious(conn net.Conn, d *Dispatcher, logf func(string), dump func(d
 			}
 			log("ALLOCATE: conversation open")
 		case len(got) >= 48 && got[0] == 0x06 && got[1] == 0x03: // CPIC-init
-			if d.AuthenticateLogon != nil && !conversationIsClassic {
+			if d.AuthenticateLogon != nil {
 				// Static bridge auth supports the Eclipse profile only; the
 				// legacy CPIC template must never bypass its authentication gate.
-				// Demo mode opts in through ClassicLogon instead.
-				if d.ClassicLogon == nil || conversationIsEclipse {
+				// Demo mode opts in through ClassicLogon instead. A socket logs
+				// on once, whichever path admitted it.
+				if d.ClassicLogon == nil || conversationIsEclipse || conversationIsClassic {
 					_, _ = d.AuthenticateLogon(nil)
 					return
 				}
