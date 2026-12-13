@@ -147,6 +147,7 @@ func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, s
 		client, csrf := client, csrf
 		var target *url.URL
 		var owner *ADTSession
+		var reservation *lockReservation
 		selected := session
 		if sessions != nil {
 			outgoing, err := httpRequestOf(ctx, base, decoded)
@@ -161,6 +162,15 @@ func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, s
 			selected.mu.Lock()
 			defer selected.mu.Unlock()
 			client, csrf = selected.client, &selected.csrf
+			selected.resetCookieRefusals()
+			// Only an authenticated LOCK is recorded, so only it is counted.
+			if principal.authenticated && isLockRequest(decoded, target) {
+				reservation, err = sessions.reserveLock(selected)
+				if err != nil {
+					return Response{}, err
+				}
+				defer reservation.release()
+			}
 		}
 		send := func() (*http.Response, error) {
 			outgoing, err := httpRequestOf(ctx, base, decoded)
@@ -226,8 +236,13 @@ func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, s
 		if err != nil {
 			return Response{}, fmt.Errorf("rfcserver: the backend's answer could not be read: %w", err)
 		}
-		if sessions != nil && answer.StatusCode >= 200 && answer.StatusCode < 300 {
-			sessions.record(selected, owner, principal, target, decoded, body)
+		if sessions != nil {
+			if err := selected.checkCookies(); err != nil {
+				return Response{}, err
+			}
+			if answer.StatusCode >= 200 && answer.StatusCode < 300 {
+				sessions.record(selected, owner, principal, target, decoded, body, reservation)
+			}
 		}
 		if req.Compact != nil {
 			doc, err := bxml.Encode(responseElement(answer, body))

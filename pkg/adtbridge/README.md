@@ -49,6 +49,16 @@ HTTP cleanup finishes. Zero selects these defaults; negative values fail
 `--max-connections`. Independent `ServeConn` calls each own a standalone session
 and do not share a listener's cap or editing handles.
 
+Session bookkeeping is bounded as well, which OSG does not do.
+`MaxLockHandles` (default 256) caps the lock handles one connection holds and
+`MaxListenerLockHandles` (default 4096) those of all connections of one `Serve`
+listener. A LOCK past either cap is refused with RFC `SYSTEM_FAILURE` before
+the backend sees it, and held handles are never evicted. `MaxBackendCookies`
+(default 64) caps the distinct backend cookie names one connection keeps for
+its jar and logoff. A response that sets more is refused and the extra cookies
+are dropped; known names may still change value. Zero selects these defaults
+and negative values fail `Check` with `ErrLimitsConfiguration`.
+
 In demo mode without a configured backend user, HTTP Basic auth carries the
 RFC caller's username and an empty password. Configured backend credentials
 always take precedence; static mode never substitutes caller credentials.

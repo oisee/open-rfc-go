@@ -65,6 +65,17 @@ type Options struct {
 	// MaxConnections caps live sockets in Serve; zero means 64. Excess sockets
 	// are closed immediately. ServeConn serves one independent session.
 	MaxConnections int
+	// MaxLockHandles caps the lock handles one connection's session holds;
+	// zero means 256. A LOCK past the cap is refused before the backend sees
+	// it; held handles are never evicted.
+	MaxLockHandles int
+	// MaxListenerLockHandles caps the lock handles all connections of one
+	// Serve listener hold together; zero means 4096.
+	MaxListenerLockHandles int
+	// MaxBackendCookies caps the distinct backend cookie names one connection
+	// keeps for its jar and logoff; zero means 64. A response that sets more
+	// is refused and the extra cookies are dropped.
+	MaxBackendCookies int
 	// ShutdownGrace bounds draining after cancellation or listener failure.
 	// Zero means 5 seconds. Backend work retains Timeout; logoff is capped at 5 s.
 	ShutdownGrace time.Duration
@@ -92,6 +103,38 @@ const DefaultShutdownGrace = 5 * time.Second
 // DefaultMaxConnections matches OSG server.maxConnections.
 const DefaultMaxConnections = 64
 
+// Session bookkeeping defaults. OSG keeps no such bounds.
+const (
+	DefaultMaxLockHandles         = rfcserver.DefaultMaxSessionLocks
+	DefaultMaxListenerLockHandles = rfcserver.DefaultMaxListenerLocks
+	DefaultMaxBackendCookies      = rfcserver.DefaultMaxCookieNames
+)
+
+func (o Options) maxLockHandles() int {
+	if o.MaxLockHandles == 0 {
+		return DefaultMaxLockHandles
+	}
+	return o.MaxLockHandles
+}
+
+func (o Options) maxListenerLockHandles() int {
+	if o.MaxListenerLockHandles == 0 {
+		return DefaultMaxListenerLockHandles
+	}
+	return o.MaxListenerLockHandles
+}
+
+func (o Options) maxBackendCookies() int {
+	if o.MaxBackendCookies == 0 {
+		return DefaultMaxBackendCookies
+	}
+	return o.MaxBackendCookies
+}
+
+func (o Options) sessionLimits() rfcserver.ADTSessionLimits {
+	return rfcserver.ADTSessionLimits{MaxSessionLocks: o.maxLockHandles(), MaxListenerLocks: o.maxListenerLockHandles(), MaxCookieNames: o.maxBackendCookies()}
+}
+
 // ErrLimitsConfiguration reports a negative limit (zero selects JS defaults).
 var ErrLimitsConfiguration = errors.New("adtbridge: invalid limits configuration")
 
@@ -118,6 +161,9 @@ var ErrAuthConfiguration = errors.New("adtbridge: invalid authentication configu
 func Check(o Options) error {
 	if o.Timeout < 0 || o.MaxConnections < 0 || o.ShutdownGrace < 0 {
 		return fmt.Errorf("%w: Timeout, MaxConnections and ShutdownGrace must be nonnegative", ErrLimitsConfiguration)
+	}
+	if o.MaxLockHandles < 0 || o.MaxListenerLockHandles < 0 || o.MaxBackendCookies < 0 {
+		return fmt.Errorf("%w: MaxLockHandles, MaxListenerLockHandles and MaxBackendCookies must be nonnegative", ErrLimitsConfiguration)
 	}
 	if o.MaxLogonBytes < 0 {
 		return fmt.Errorf("%w: MaxLogonBytes must be nonnegative", ErrAuthConfiguration)
@@ -163,7 +209,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) error {
 		limit = DefaultMaxConnections
 	}
 	slots := make(chan struct{}, limit)
-	sessions := rfcserver.NewADTSessions()
+	sessions := rfcserver.NewADTSessions(o.sessionLimits())
 	var workers sync.WaitGroup
 	var mu sync.Mutex
 	active := make(map[net.Conn]struct{})
@@ -221,7 +267,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) error {
 
 // ServeConn is one client from connect to gone.
 func ServeConn(conn net.Conn, o Options) {
-	serveConn(conn, o, rfcserver.NewADTSessions())
+	serveConn(conn, o, rfcserver.NewADTSessions(o.sessionLimits()))
 }
 
 func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
@@ -249,7 +295,7 @@ func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
 	} else if tr != nil {
 		client.Transport = tr
 	}
-	session := rfcserver.NewADTSession(client)
+	session := rfcserver.NewADTSession(client, o.maxBackendCookies())
 	backend := o.Backend
 	defer func() { sessions.Disconnect(session); session.End(backend, timeout, o.logf) }()
 	idle := newIdleConn(conn, timeout, func() { sessions.Disconnect(session) })

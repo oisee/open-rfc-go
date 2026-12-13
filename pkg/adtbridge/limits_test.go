@@ -633,3 +633,181 @@ func TestDemoNeverAdoptsAnotherConnectionsSession(t *testing.T) {
 	callBody(t, first, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+handle+"</LOCK_HANDLE>")
 	callBody(t, second, "PUT", "/object?lockHandle="+handle, "ctx-4")
 }
+
+func callFails(t *testing.T, c net.Conn, method, path string) {
+	t.Helper()
+	send(t, c, callPacket(t, method, path))
+	reply, err := receive(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The exception key travels in UTF-16.
+	if !bytes.Contains(bytes.ReplaceAll(reply, []byte{0}, nil), []byte(rfcserver.SystemFailureKey)) {
+		t.Fatalf("call was not refused: %s", reply)
+	}
+}
+
+// Lock handles are bounded per connection and per listener. Reaching a cap
+// refuses the LOCK before the backend sees it, so no backend lock is taken
+// that the caller cannot learn about, and nothing already held is evicted.
+func TestLockHandleCaps(t *testing.T) {
+	var locks atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-CSRF-Token") == "fetch" {
+			w.Header().Set("X-CSRF-Token", "token")
+			return
+		}
+		if r.URL.Query().Get("_action") == "LOCK" {
+			fmt.Fprintf(w, "<LOCK_HANDLE>%040x</LOCK_HANDLE>", locks.Add(1))
+			return
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	defer backend.Close()
+	if (Options{}).maxLockHandles() != DefaultMaxLockHandles || (Options{}).maxListenerLockHandles() != DefaultMaxListenerLockHandles ||
+		(Options{}).maxBackendCookies() != DefaultMaxBackendCookies {
+		t.Fatal("session limit defaults")
+	}
+	o := staticOptions(backend.URL)
+	o.MaxLockHandles, o.MaxListenerLockHandles = 2, 3
+	addr := bridgeAddress(t, o)
+	one := loggedClient(t, addr, "DEVELOPER", "001")
+	two := loggedClient(t, addr, "DEVELOPER", "001")
+	lock := "/object?_action=LOCK"
+	handle := func(n int) string { return fmt.Sprintf("%040x", n) }
+	callBody(t, one, "POST", lock, "<LOCK_HANDLE>"+handle(1)+"</LOCK_HANDLE>")
+	callBody(t, one, "POST", lock, "<LOCK_HANDLE>"+handle(2)+"</LOCK_HANDLE>")
+	callFails(t, one, "POST", lock)
+	if locks.Load() != 2 {
+		t.Fatal("refused LOCK reached the backend")
+	}
+	// Both held handles still work from another socket: nothing was evicted.
+	callBody(t, two, "PUT", "/object?lockHandle="+handle(1), "ok")
+	callBody(t, two, "PUT", "/object?lockHandle="+handle(2), "ok")
+	callBody(t, two, "POST", lock, "<LOCK_HANDLE>"+handle(3)+"</LOCK_HANDLE>")
+	callFails(t, two, "POST", lock)
+	if locks.Load() != 3 {
+		t.Fatal("LOCK over the listener cap reached the backend")
+	}
+	// UNLOCK frees a slot.
+	callBody(t, one, "POST", "/object?_action=UNLOCK&lockHandle="+handle(1), "ok")
+	callBody(t, two, "POST", lock, "<LOCK_HANDLE>"+handle(4)+"</LOCK_HANDLE>")
+	for _, o := range []Options{{MaxLockHandles: -1}, {MaxListenerLockHandles: -1}, {MaxBackendCookies: -1}} {
+		o.Backend.URL = "http://127.0.0.1"
+		if err := Check(o); !errors.Is(err, ErrLimitsConfiguration) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Every distinct backend cookie name is kept for logoff, so their number is
+// bounded per connection. A response that would exceed it is refused and its
+// extra cookies are neither stored nor sent at logoff.
+func TestBackendCookieCap(t *testing.T) {
+	var next atomic.Int32
+	logoff := make(chan string, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sap/public/bc/icf/logoff" {
+			logoff <- r.Header.Get("Cookie")
+			return
+		}
+		if r.URL.Path == "/existing" {
+			http.SetCookie(w, &http.Cookie{Name: "c1", Value: "again", Path: "/"})
+			fmt.Fprint(w, r.Header.Get("Cookie"))
+			return
+		}
+		n := next.Add(1)
+		http.SetCookie(w, &http.Cookie{Name: fmt.Sprintf("c%d", n), Value: "v", Path: "/"})
+		fmt.Fprint(w, "ok")
+	}))
+	defer backend.Close()
+	o := staticOptions(backend.URL)
+	o.MaxBackendCookies = 2
+	addr := bridgeAddress(t, o)
+	c := loggedClient(t, addr, "DEVELOPER", "001")
+	callBody(t, c, "GET", "/new", "ok")
+	callBody(t, c, "GET", "/new", "ok")
+	callFails(t, c, "GET", "/new")
+	// Known names may still change their values.
+	callBody(t, c, "GET", "/existing", "c1=v; c2=v")
+	c.Close()
+	select {
+	case got := <-logoff:
+		if got != "c1=again; c2=v" {
+			t.Fatalf("logoff cookies = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no logoff")
+	}
+}
+
+// A LOCK that fails at the backend or never gets an answer gives its slot back,
+// and cookies refused during an exchange that failed do not fail the next one.
+func TestFailedExchangesReleaseSessionLimits(t *testing.T) {
+	var cookies atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-CSRF-Token") == "fetch" {
+			// Each probe brings two new cookie names, one past the cap of one.
+			for range 2 {
+				http.SetCookie(w, &http.Cookie{Name: fmt.Sprintf("c%d", cookies.Add(1)), Value: "v", Path: "/"})
+			}
+			w.Header().Set("X-CSRF-Token", "token")
+			return
+		}
+		switch r.URL.Path {
+		case "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "/dropped":
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+		default:
+			if r.URL.Query().Get("_action") == "LOCK" {
+				fmt.Fprint(w, "<LOCK_HANDLE>"+strings.Repeat("d", 40)+"</LOCK_HANDLE>")
+				return
+			}
+			fmt.Fprint(w, "ok")
+		}
+	}))
+	defer backend.Close()
+	o := staticOptions(backend.URL)
+	o.MaxLockHandles, o.MaxBackendCookies = 1, 1
+	addr := bridgeAddress(t, o)
+	c := loggedClient(t, addr, "DEVELOPER", "001")
+	// The probe's second cookie is refused, then the request itself is
+	// dropped before any answer.
+	callFails(t, c, "PUT", "/dropped")
+	callBody(t, c, "GET", "/state", "ok")
+	send(t, c, callPacket(t, "POST", "/denied?_action=LOCK"))
+	if _, err := receive(c); err != nil {
+		t.Fatal(err)
+	}
+	callBody(t, c, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+strings.Repeat("d", 40)+"</LOCK_HANDLE>")
+}
+
+// Demo LOCKs are never recorded, so lock caps never refuse them.
+func TestDemoLocksIgnoreLockCaps(t *testing.T) {
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-CSRF-Token") == "fetch" {
+			w.Header().Set("X-CSRF-Token", "token")
+			return
+		}
+		if r.URL.Path == "/slow" {
+			entered <- struct{}{}
+			<-release
+		}
+		fmt.Fprint(w, "<LOCK_HANDLE>"+strings.Repeat("e", 40)+"</LOCK_HANDLE>")
+	}))
+	defer backend.Close()
+	defer close(release)
+	addr := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}, MaxLockHandles: 1, MaxListenerLockHandles: 1})
+	slow, fast := loggedClient(t, addr, "DEVELOPER", "001"), loggedClient(t, addr, "DEVELOPER", "001")
+	send(t, slow, callPacket(t, "POST", "/slow?_action=LOCK"))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow LOCK did not start")
+	}
+	callBody(t, fast, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+strings.Repeat("e", 40)+"</LOCK_HANDLE>")
+	callBody(t, fast, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+strings.Repeat("e", 40)+"</LOCK_HANDLE>")
+}
