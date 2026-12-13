@@ -237,6 +237,10 @@ func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
 		return
 	}
 	timeout := o.timeout()
+	// Redirects are not followed, not even inside the backend subtree: OSG's
+	// bridge fetches with redirect: "manual", so the 3xx and its Location reach
+	// Eclipse, which decides. Following here would also move the stateful
+	// context's cookies to a URL the client never asked for.
 	client := &http.Client{Timeout: timeout, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if tr, terr := o.Backend.Transport(); terr != nil {
 		o.logf("%s: %v", peer, terr)
@@ -257,6 +261,23 @@ func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
 	dispatcher.Identity = o.Backend.LogonIdentity()
 	dispatcher.MaxLogonBytes = o.MaxLogonBytes
 	loggedOn := false
+	if o.AuthMode != "static" {
+		// Demo mode served classic CPIC-init callers (SM59) before session
+		// ownership existed, and still does. Such a logon names nobody, so the
+		// session belongs to the backend's own identity.
+		dispatcher.ClassicLogon = func() error {
+			if loggedOn {
+				return rfcserver.ErrAuthentication
+			}
+			handler, err := rfcserver.ADTSessionHandler(backend, session, sessions, dispatcher.Identity)
+			if err != nil {
+				return err
+			}
+			dispatcher.Handle("SADT_REST_RFC_ENDPOINT", handler)
+			loggedOn = true
+			return nil
+		}
+	}
 	dispatcher.AuthenticateLogon = func(payload []byte) (rfcserver.LogonIdentity, error) {
 		if loggedOn {
 			return rfcserver.LogonIdentity{}, rfcserver.ErrAuthentication
