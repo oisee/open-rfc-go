@@ -74,16 +74,16 @@ func authenticateLogon(payload []byte, user, password, client string, identity L
 				return "", false
 			}
 		}
+		// Spaces only are printable but name nobody: no user, client or
+		// language is blank, whether or not a restriction compares it.
+		if strings.TrimSpace(string(value)) == "" {
+			return "", false
+		}
 		return string(value), true
 	}
 	callerUser, uok := ascii(0x0111)
 	callerClient, cok := ascii(0x0114)
 	language, lok := ascii(0x0115)
-	// A blank language (" ") is printable ASCII but names no language; the
-	// identity must carry one.
-	if lok && strings.TrimSpace(language) == "" {
-		lok = false
-	}
 	field := fields[0x0117]
 	_, ticket := fields[0x0670]
 	if !uok || !cok || !lok {

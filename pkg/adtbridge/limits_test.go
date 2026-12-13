@@ -543,7 +543,7 @@ func FuzzDemoLogon(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		who, err := rfcserver.DecodeDemoLogon(b, rfcserver.LogonIdentity{}, 4096)
 		if err == nil {
-			if who.User == "" || who.Client == "" || who.Language == "" {
+			if strings.TrimSpace(who.User) == "" || strings.TrimSpace(who.Client) == "" || strings.TrimSpace(who.Language) == "" {
 				t.Fatal("empty demo identity")
 			}
 			for _, field := range []string{who.User, who.Client, who.Language} {

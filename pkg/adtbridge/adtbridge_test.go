@@ -361,3 +361,26 @@ func TestStaticFragmentedLogonBudget(t *testing.T) {
 		t.Fatalf("oversized fragmented logon received %d bytes", len(reply))
 	}
 }
+
+// A space-only user, client or language names nobody: refused by the static
+// logon even when no client restriction is configured, and by the demo one.
+func TestLogonRefusesBlankFields(t *testing.T) {
+	packet := logon(t, "secret", "probe")
+	for _, tc := range []struct{ name, value string }{{"client", "001"}, {"language", "E"}} {
+		tag := map[string]byte{"client": 0x14, "language": 0x15}[tc.name]
+		field := append([]byte{0x01, tag, 0x00, byte(len(tc.value))}, tc.value...)
+		if bytes.Count(packet, field) != 1 {
+			t.Fatalf("%s field not found once in the logon packet", tc.name)
+		}
+		blank := bytes.Replace(packet, field, append(field[:4:4], bytes.Repeat([]byte(" "), len(tc.value))...), 1)
+		if _, err := rfcserver.AuthenticateStaticLogon(blank, "DEVELOPER", "secret", "", rfcserver.LogonIdentity{}, 0); !errors.Is(err, rfcserver.ErrAuthentication) {
+			t.Errorf("static logon with a blank %s: %v", tc.name, err)
+		}
+		if _, err := rfcserver.DecodeDemoLogon(blank, rfcserver.LogonIdentity{}, 0); !errors.Is(err, rfcserver.ErrAuthentication) {
+			t.Errorf("demo logon with a blank %s: %v", tc.name, err)
+		}
+	}
+	if _, err := rfcserver.AuthenticateStaticLogon(packet, "DEVELOPER", "secret", "", rfcserver.LogonIdentity{}, 0); err != nil {
+		t.Fatalf("control logon refused: %v", err)
+	}
+}
