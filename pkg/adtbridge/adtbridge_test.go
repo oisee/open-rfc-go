@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+// Disconnect logoff assertion follows open-steamgate test/protocol-rfc.mjs
+// at 7d8e0617a8e5ded4ead65da534acf1f1b2021863 (MIT there), ported by its
+// copyright holder under Apache-2.0. See docs/provenance.md.
 // Assertions adapted from open-steamgate test/protocol-rfc.mjs at
 // 13a3c5292eddb240d0c65b15a37a8788661410a4 (MIT there), ported by its copyright holder, who contributes it here under Apache-2.0.
 // Modified for Go: net.Pipe, Go encoders, malformed/bounds/ownership tests.
@@ -191,6 +194,12 @@ func TestStaticAcceptAndForwardCookiesCSRF(t *testing.T) {
 		if r.URL.Query().Get("sap-client") != "777" || r.URL.Query().Get("sap-language") != "DE" {
 			t.Error("backend client/language missing")
 		}
+		if r.URL.Path == "/sap/public/bc/icf/logoff" {
+			if r.Header.Get("Cookie") != "bridge-cookie=present" {
+				t.Error("logoff cookie missing")
+			}
+			return
+		}
 		if r.Header.Get("X-CSRF-Token") == "fetch" {
 			n := probes.Add(1)
 			http.SetCookie(w, &http.Cookie{Name: "bridge-cookie", Value: "present", Path: "/"})
@@ -350,5 +359,28 @@ func TestStaticFragmentedLogonBudget(t *testing.T) {
 	send(t, c, data(bytes.Repeat([]byte{2}, 21)))
 	if reply, err := receive(c); err == nil {
 		t.Fatalf("oversized fragmented logon received %d bytes", len(reply))
+	}
+}
+
+// A space-only user, client or language names nobody: refused by the static
+// logon even when no client restriction is configured, and by the demo one.
+func TestLogonRefusesBlankFields(t *testing.T) {
+	packet := logon(t, "secret", "probe")
+	for _, tc := range []struct{ name, value string }{{"client", "001"}, {"language", "E"}} {
+		tag := map[string]byte{"client": 0x14, "language": 0x15}[tc.name]
+		field := append([]byte{0x01, tag, 0x00, byte(len(tc.value))}, tc.value...)
+		if bytes.Count(packet, field) != 1 {
+			t.Fatalf("%s field not found once in the logon packet", tc.name)
+		}
+		blank := bytes.Replace(packet, field, append(field[:4:4], bytes.Repeat([]byte(" "), len(tc.value))...), 1)
+		if _, err := rfcserver.AuthenticateStaticLogon(blank, "DEVELOPER", "secret", "", rfcserver.LogonIdentity{}, 0); !errors.Is(err, rfcserver.ErrAuthentication) {
+			t.Errorf("static logon with a blank %s: %v", tc.name, err)
+		}
+		if _, err := rfcserver.DecodeDemoLogon(blank, rfcserver.LogonIdentity{}, 0); !errors.Is(err, rfcserver.ErrAuthentication) {
+			t.Errorf("demo logon with a blank %s: %v", tc.name, err)
+		}
+	}
+	if _, err := rfcserver.AuthenticateStaticLogon(packet, "DEVELOPER", "secret", "", rfcserver.LogonIdentity{}, 0); err != nil {
+		t.Fatalf("control logon refused: %v", err)
 	}
 }

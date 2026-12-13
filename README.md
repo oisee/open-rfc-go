@@ -34,7 +34,20 @@ serializer writes it. We took it off the wire — see
 > `/sap/bc/adt/...` paths remain unchanged; a base path restricts access rather
 > than being prepended. Caller Authorization, Cookie and Host headers are ignored
 > in favour of the bridge's credentials, cookie jar and backend host. Rejected
-> targets return RFC `SYSTEM_FAILURE`, like other request errors.
+> targets return RFC `SYSTEM_FAILURE`, like other request errors. Backend
+> redirects are returned to Eclipse as the 3xx itself and never followed, as in
+> open-steamgate's JS bridge (`redirect: "manual"`).
+>
+> Demo mode (the default) names callers without checking passwords and also
+> serves classic SM59-style CPIC-init logons, which run as the backend's own
+> identity. Static mode (`adtbridge.Options{AuthMode: "static"}`) accepts only the Eclipse logon
+> profile, and every caller that passes it is the same principal: the
+> configured client and user. A lock handle is shared within one principal, so
+> any authenticated socket that presents another socket's lock handle adopts
+> that socket's backend session and cookie jar. This matches the JS bridge;
+> run one bridge per person if callers must not share editing contexts. In
+> demo mode a claimed identity proves nothing, so demo sessions are never
+> shared across sockets, unlike the JS bridge.
 
 > ## 🎉 The fast serializer is decoded — records, types, and the compression
 >

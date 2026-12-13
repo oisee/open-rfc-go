@@ -53,6 +53,8 @@ func ServeConscious(conn net.Conn, d *Dispatcher, logf func(string), dump func(d
 	// with the same four bytes as a classic CUT prefix and so cannot be told
 	// apart from an SM59 call by their bytes alone.
 	conversationIsEclipse := false
+	// set once ClassicLogon has admitted a CPIC-init in this conversation
+	conversationIsClassic := false
 	for {
 		got, err := t.Receive(ctx)
 		if err != nil {
@@ -99,8 +101,17 @@ func ServeConscious(conn net.Conn, d *Dispatcher, logf func(string), dump func(d
 			if d.AuthenticateLogon != nil {
 				// Static bridge auth supports the Eclipse profile only; the
 				// legacy CPIC template must never bypass its authentication gate.
-				_, _ = d.AuthenticateLogon(nil)
-				return
+				// Demo mode opts in through ClassicLogon instead. A socket logs
+				// on once, whichever path admitted it.
+				if d.ClassicLogon == nil || conversationIsEclipse || conversationIsClassic {
+					_, _ = d.AuthenticateLogon(nil)
+					return
+				}
+				if err := d.ClassicLogon(); err != nil {
+					log(err.Error())
+					return
+				}
+				conversationIsClassic = true
 			}
 			convID = append([]byte(nil), got[40:48]...)
 			guid = findRFCGUID(got)
@@ -135,7 +146,7 @@ func ServeConscious(conn net.Conn, d *Dispatcher, logf func(string), dump func(d
 			// header's info byte says whether this record is the last. The
 			// pieces are joined before anything reads them.
 			payload := got[80:]
-			if d.AuthenticateLogon != nil && !conversationIsEclipse {
+			if d.AuthenticateLogon != nil && !conversationIsEclipse && !conversationIsClassic {
 				limit := d.MaxLogonBytes
 				if limit == 0 {
 					limit = DefaultMaxLogonBytes
@@ -162,7 +173,7 @@ func ServeConscious(conn net.Conn, d *Dispatcher, logf func(string), dump func(d
 			// logon rather than a call and has no CUT prefix. Told apart by
 			// that prefix rather than by length, which would be a guess.
 			identity := d.Identity
-			if d.AuthenticateLogon != nil && (!conversationIsEclipse || isEclipseLogon(payload)) {
+			if d.AuthenticateLogon != nil && ((!conversationIsEclipse && !conversationIsClassic) || isEclipseLogon(payload)) {
 				var err error
 				identity, err = d.AuthenticateLogon(payload)
 				if err != nil {

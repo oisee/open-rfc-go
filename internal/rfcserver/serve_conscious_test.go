@@ -4,7 +4,9 @@ package rfcserver
 
 import (
 	"context"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/oisee/open-rfc-go/internal/classicrfc"
 	"github.com/oisee/open-rfc-go/internal/cpic"
@@ -66,5 +68,45 @@ func TestConsciousDispatchUnknownFunction(t *testing.T) {
 	}
 	if env.Success {
 		t.Fatalf("expected an exception for an unknown function")
+	}
+}
+
+// A gated socket logs on once. The dispatcher's callbacks here always admit,
+// so only ServeConscious itself can refuse the second logon.
+func TestConsciousGatedSocketLogsOnOnce(t *testing.T) {
+	cpicInit := func() []byte {
+		b := make([]byte, 1444)
+		b[0], b[1], b[30], b[31] = 6, 3, 5, 12
+		copy(b[40:48], "00000001")
+		return b
+	}
+	eclipseLogon := func() []byte {
+		b := make([]byte, 80)
+		b[0], b[1], b[30], b[31] = 6, 0xcb, recordInfoFinal, 12
+		copy(b[40:48], "00000001")
+		return append(append(b, eclipseLogonPrefix...), make([]byte, 64)...)
+	}
+	for name, first := range map[string]func() []byte{"classic": cpicInit, "eclipse": eclipseLogon} {
+		t.Run(name+"-then-classic", func(t *testing.T) {
+			d := NewDispatcher()
+			d.AuthenticateLogon = func([]byte) (LogonIdentity, error) { return LogonIdentity{}, nil }
+			d.ClassicLogon = func() error { return nil }
+			client, server := net.Pipe()
+			defer client.Close()
+			go func() { defer server.Close(); ServeConscious(server, d, nil, nil) }()
+			_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err := client.Write(niFrame(first())); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readNiFrame(client); err != nil {
+				t.Fatalf("first logon refused: %v", err)
+			}
+			if _, err := client.Write(niFrame(cpicInit())); err != nil {
+				return // already closed
+			}
+			if got, err := readNiFrame(client); err == nil {
+				t.Fatalf("second logon received %d bytes", len(got))
+			}
+		})
 	}
 }

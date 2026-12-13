@@ -78,6 +78,13 @@ type Dispatcher struct {
 	// AuthenticateLogon, when set before serving, gates every application call.
 	// Failure closes the connection without a logon-accept, as OSG does.
 	AuthenticateLogon func(payload []byte) (LogonIdentity, error)
+	// ClassicLogon, when set alongside AuthenticateLogon, admits a classic
+	// CPIC-init logon (0x06 0x03, as SM59 sends it), which carries no
+	// credentials to authenticate. Nil refuses it, which is what static auth
+	// needs; demo mode sets it so classic callers are served as before. An
+	// error closes the connection. Calls in a conversation it admitted are not
+	// passed to AuthenticateLogon.
+	ClassicLogon func() error
 	// MaxLogonBytes bounds reassembly before AuthenticateLogon can decode it.
 	// Zero uses the static verifier's default budget.
 	MaxLogonBytes int
