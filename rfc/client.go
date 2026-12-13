@@ -53,6 +53,14 @@ type Destination struct {
 	SOCKS5           *SOCKS5Options
 	Pool             PoolConfig
 	OperationTimeout time.Duration
+	// CpicStreaming admits an outgoing call whose encoded application data
+	// exceeds the compact 28000-byte F_SAP_SEND slice, by streaming it as
+	// F_ASEND_DATA/F_SEND_DATA/F_RECEIVE instead of failing with "CPIC
+	// streaming is disabled". Off by default, as cpicStreaming is in
+	// open-rfc's DirectCpicSessionOptions: no peer-negotiation bit for it is
+	// known, so it is the caller's policy. Seen working live on SAP_BASIS 740
+	// SP06 and 750 through a SAProuter, for messages of up to 258 KB.
+	CpicStreaming bool
 	// Callbacks handles server-initiated RFC callbacks (a called FM doing
 	// CALL FUNCTION … DESTINATION 'BACK') by function-module name. Leave nil if
 	// the destination is never expected to call back.
@@ -68,9 +76,9 @@ type Client struct {
 	mu          sync.Mutex
 	fnCache     map[string]metadata.RfcFunctionInterface
 	structCache map[string]rfctypes.RfcStructureDefinition
-	// graphCache holds normalized RFC_METADATA_GET type graphs (and the
-	// failure to obtain one) per function module — see recursive.go.
-	graphCache map[string]graphEntry
+	// graphCache holds normalized RFC_METADATA_GET type graphs per function
+	// module — successful lookups only, see recursive.go.
+	graphCache map[string]metadata.Graph
 }
 
 // Open dials the destination, establishes a pool of authenticated sessions, and
@@ -86,6 +94,7 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 			ApplicationServerService: d.Service,
 			ProgramName:              d.ProgramName,
 			OperationTimeout:         d.OperationTimeout,
+			CpicStreaming:            d.CpicStreaming,
 		}
 		if d.Router != "" {
 			route, err := saprouter.CompleteRoute(d.Router, d.Host, d.Port)
@@ -99,7 +108,7 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 		}
 		sess, err := client.Open(ctx, sopts)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrTransport, err)
+			return nil, fmt.Errorf("%w: %w", ErrTransport, err)
 		}
 		if err := sess.LogonAndPing(ctx, client.LogonOptions{
 			Client:   d.Client,
@@ -130,7 +139,7 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 		dest:        d,
 		fnCache:     map[string]metadata.RfcFunctionInterface{},
 		structCache: map[string]rfctypes.RfcStructureDefinition{},
-		graphCache:  map[string]graphEntry{},
+		graphCache:  map[string]metadata.Graph{},
 	}
 	// Fail fast: prove the destination works before returning.
 	lease, err := p.Acquire(ctx)
@@ -206,7 +215,7 @@ func (c *Client) functionInterfaceOn(ctx context.Context, sess *lifecycle.Manage
 	}
 	res, err := sess.CallRaw(ctx, req)
 	if err != nil {
-		return metadata.RfcFunctionInterface{}, fmt.Errorf("%w: %v", ErrTransport, err)
+		return metadata.RfcFunctionInterface{}, fmt.Errorf("%w: %w", ErrTransport, err)
 	}
 	if exc := exceptionFromEnvelope(res.Envelope); exc != nil {
 		return metadata.RfcFunctionInterface{}, exc
@@ -231,7 +240,7 @@ func (c *Client) structureDefinitionOn(ctx context.Context, sess *lifecycle.Mana
 	}
 	res, err := sess.CallRaw(ctx, req)
 	if err != nil {
-		return rfctypes.RfcStructureDefinition{}, fmt.Errorf("%w: %v", ErrTransport, err)
+		return rfctypes.RfcStructureDefinition{}, fmt.Errorf("%w: %w", ErrTransport, err)
 	}
 	if exc := exceptionFromEnvelope(res.Envelope); exc != nil {
 		return rfctypes.RfcStructureDefinition{}, exc

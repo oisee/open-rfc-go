@@ -69,7 +69,12 @@ func (c *Client) Call(ctx context.Context, functionName string, in Params) (Resu
 	}
 	defer lease.Release()
 	res, err := c.callOn(ctx, lease.Value(), functionName, in)
-	if err != nil && errors.Is(err, ErrTransport) {
+	// A broken transport and a server-side deallocation both end the
+	// conversation — the latter even when the call returned a result or a
+	// clean *ABAPException (a MESSAGE, short dump, or auth refusal
+	// deallocates on the way out). Either way the connection can never carry
+	// another call: discard it so it does not re-enter the pool.
+	if (err != nil && errors.Is(err, ErrTransport)) || lease.Value().SessionClosed() {
 		lease.Discard()
 	}
 	return res, err
@@ -89,7 +94,10 @@ func (c *Client) callOn(ctx context.Context, sess *lifecycle.Managed, functionNa
 	// structure or a table type) cannot be modelled by the flat resolver; they
 	// travel on the recursive xRFC codec against an RFC_METADATA_GET type graph.
 	// plan is nil — and nothing changes — for a purely flat interface.
-	plan := c.planLayoutOn(ctx, sess, iface, resolve)
+	plan, err := c.planLayoutOn(ctx, sess, iface, resolve)
+	if err != nil {
+		return Result{}, err
+	}
 	in, err = coerceParams(iface, in, resolve, plan)
 	if err != nil {
 		return Result{}, err
@@ -104,7 +112,7 @@ func (c *Client) callOn(ctx context.Context, sess *lifecycle.Managed, functionNa
 	}
 	res, err := sess.CallWithCallbacks(ctx, req, c.callbackHandler(ctx))
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrTransport, err)
+		return Result{}, fmt.Errorf("%w: %w", ErrTransport, err)
 	}
 	if exc := exceptionFromEnvelope(res.Envelope); exc != nil {
 		return Result{}, exc
@@ -312,6 +320,15 @@ func encodeScalar(p classicrfc.FunintParameter, val any) ([]byte, error) {
 		// DATE(D)/TIME(T)/packed DEC(P, incl. TIMESTAMP)/FLOAT(F)/INT1,2,8/
 		// DECF16,34/UTCLONG(p): reuse the per-field structure codec via a
 		// single-field layout. The value types match those used inside structures.
+		// DATS and TIMS are 8 and 6 characters whatever RFC_FUNINT reports: some
+		// systems give their length in characters (8, 6), as for CHAR, others in
+		// Unicode bytes (16, 12). open-rfc encodes the fixed width too.
+		switch p.Exid {
+		case "D":
+			n = 16
+		case "T":
+			n = 12
+		}
 		b, err := structure.Encode(scalarFieldDef(p, n), map[string]any{"V": val})
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s scalar type %s: %v", ErrProtocol, p.ParameterName, p.Exid, err)
