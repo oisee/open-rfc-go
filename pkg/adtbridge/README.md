@@ -59,8 +59,11 @@ preserves an explicit value.
 
 A successful POST `_action=LOCK` returning a 40-character hexadecimal
 `LOCK_HANDLE` associates that handle with the backend session and the RFC
-client/user pair. Another connection on the same listener may use that known
-handle only for the same identity. Shared requests serialize cookies, CSRF
+client/user pair. Under static authentication, another connection on the same
+listener may use that known handle only for the same identity. Demo logons
+claim an identity without proving it, so in demo mode (Eclipse or classic) a
+session never leaves its socket and lock handles are not shared; this differs
+from OSG, which matches the claimed identity. Shared requests serialize cookies, CSRF
 probes and token rotation. Successful UNLOCK or explicit backend logoff forgets
 the handle; owner disconnect forgets all its handles immediately and waits
 for pending HTTP work before best-effort GET `/sap/public/bc/icf/logoff`.

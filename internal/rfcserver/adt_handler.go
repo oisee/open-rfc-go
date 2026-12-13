@@ -56,15 +56,18 @@ var responseDescriptor = classicrfc.FunintParameter{
 // ADTRestHandler answers SADT_REST_RFC_ENDPOINT by making the request against
 // backend, which is an origin such as "http://localhost:8099".
 func ADTRestHandler(backend Backend, client *http.Client) (Handler, error) {
-	return adtRestHandler(backend, client, nil, nil, LogonIdentity{})
+	return adtRestHandler(backend, client, nil, nil, adtPrincipal{})
 }
 
 // ADTSessionHandler adds OSG's editing-context ownership to the HTTP handler.
-func ADTSessionHandler(backend Backend, session *ADTSession, sessions *ADTSessions, identity LogonIdentity) (Handler, error) {
-	return adtRestHandler(backend, session.client, session, sessions, identity)
+// Only an authenticated identity may share its session with, or borrow one
+// from, another socket through a lock handle; an unauthenticated (demo) one
+// keeps its session to its own socket.
+func ADTSessionHandler(backend Backend, session *ADTSession, sessions *ADTSessions, identity LogonIdentity, authenticated bool) (Handler, error) {
+	return adtRestHandler(backend, session.client, session, sessions, principalOf(identity, authenticated))
 }
 
-func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, sessions *ADTSessions, identity LogonIdentity) (Handler, error) {
+func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, sessions *ADTSessions, principal adtPrincipal) (Handler, error) {
 	base, err := backend.origin()
 	if err != nil {
 		return nil, err
@@ -151,7 +154,7 @@ func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, s
 				return Response{}, err
 			}
 			target = outgoing.URL
-			selected, owner = sessions.selectSession(session, target.Query().Get("lockHandle"), identity)
+			selected, owner = sessions.selectSession(session, target.Query().Get("lockHandle"), principal)
 			// A shared cookie jar and CSRF token form one transaction, including
 			// probes, retries, body reads, and lock bookkeeping.
 			defer selected.pending.Done()
@@ -224,7 +227,7 @@ func adtRestHandler(backend Backend, client *http.Client, session *ADTSession, s
 			return Response{}, fmt.Errorf("rfcserver: the backend's answer could not be read: %w", err)
 		}
 		if sessions != nil && answer.StatusCode >= 200 && answer.StatusCode < 300 {
-			sessions.record(selected, owner, identity, target, decoded, body)
+			sessions.record(selected, owner, principal, target, decoded, body)
 		}
 		if req.Compact != nil {
 			doc, err := bxml.Encode(responseElement(answer, body))

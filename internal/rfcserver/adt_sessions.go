@@ -21,7 +21,8 @@ import (
 )
 
 // ADTSession owns the HTTP state of one RFC socket. Requests arriving through
-// other sockets may borrow it only through a known lock of the same principal.
+// other sockets may borrow it only through a known lock of the same
+// authenticated principal.
 type ADTSession struct {
 	mu      sync.Mutex
 	pending sync.WaitGroup
@@ -68,7 +69,14 @@ func (j *logoffJar) header() string {
 	return strings.Join(pairs, "; ")
 }
 
-type adtPrincipal struct{ client, user string }
+// adtPrincipal names who holds an editing context. Only an authenticated
+// principal is ever recorded or matched: a demo logon merely claims a user and
+// client, and a classic demo logon names nobody, so neither may reach another
+// socket's cookie jar and CSRF token through a lock handle.
+type adtPrincipal struct {
+	client, user  string
+	authenticated bool
+}
 type editingOwner struct {
 	session   *ADTSession
 	principal adtPrincipal
@@ -83,15 +91,15 @@ type ADTSessions struct {
 
 func NewADTSessions() *ADTSessions { return &ADTSessions{handles: make(map[string]editingOwner)} }
 
-func principalOf(identity LogonIdentity) adtPrincipal {
-	return adtPrincipal{identity.Client, identity.User}
+func principalOf(identity LogonIdentity, authenticated bool) adtPrincipal {
+	return adtPrincipal{identity.Client, identity.User, authenticated}
 }
 
-func (s *ADTSessions) selectSession(own *ADTSession, handle string, identity LogonIdentity) (*ADTSession, *ADTSession) {
+func (s *ADTSessions) selectSession(own *ADTSession, handle string, principal adtPrincipal) (*ADTSession, *ADTSession) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner, ok := s.handles[handle]
-	if ok && owner.principal == principalOf(identity) && !owner.session.closed.Load() {
+	if ok && principal.authenticated && owner.principal == principal && !owner.session.closed.Load() {
 		owner.session.pending.Add(1)
 		return owner.session, owner.session
 	}
@@ -102,16 +110,16 @@ func (s *ADTSessions) selectSession(own *ADTSession, handle string, identity Log
 
 var editingHandle = regexp.MustCompile(`<LOCK_HANDLE>([a-fA-F0-9]{40})</LOCK_HANDLE>`)
 
-func (s *ADTSessions) record(session, owner *ADTSession, identity LogonIdentity, target *url.URL, decoded any, body []byte) {
+func (s *ADTSessions) record(session, owner *ADTSession, principal adtPrincipal, target *url.URL, decoded any, body []byte) {
 	fields, _ := decoded.(map[string]any)
 	line, _ := fields["REQUEST_LINE"].(map[string]any)
 	method, _ := line["METHOD"].(string)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	query := target.Query()
-	if method == http.MethodPost && query.Get("_action") == "LOCK" && !session.closed.Load() {
+	if method == http.MethodPost && query.Get("_action") == "LOCK" && principal.authenticated && !session.closed.Load() {
 		if match := editingHandle.FindSubmatch(body); match != nil {
-			s.handles[string(match[1])] = editingOwner{session, principalOf(identity)}
+			s.handles[string(match[1])] = editingOwner{session, principal}
 		}
 	}
 	if method == http.MethodPost && query.Get("_action") == "UNLOCK" && owner == session {

@@ -20,8 +20,9 @@
 // One connection owns one Eclipse session: its own cookie jar against the
 // backend, its own dispatcher with the four function modules an ADT client
 // asks for (the REST endpoint and the three that describe it), and the
-// conscious loop that answers frames until the client goes. Known lock handles
-// may borrow that session from another connection of the same RFC identity.
+// conscious loop that answers frames until the client goes. Under static
+// authentication, known lock handles may borrow that session from another
+// connection of the same RFC identity; demo sessions never leave their socket.
 package adtbridge
 
 import (
@@ -269,7 +270,7 @@ func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
 			if loggedOn {
 				return rfcserver.ErrAuthentication
 			}
-			handler, err := rfcserver.ADTSessionHandler(backend, session, sessions, dispatcher.Identity)
+			handler, err := rfcserver.ADTSessionHandler(backend, session, sessions, dispatcher.Identity, false)
 			if err != nil {
 				return err
 			}
@@ -296,7 +297,7 @@ func serveConn(conn net.Conn, o Options, sessions *rfcserver.ADTSessions) {
 		if o.AuthMode != "static" && backend.User == "" {
 			backend.User = identity.User
 		}
-		handler, err := rfcserver.ADTSessionHandler(backend, session, sessions, identity)
+		handler, err := rfcserver.ADTSessionHandler(backend, session, sessions, identity, o.AuthMode == "static")
 		if err != nil {
 			return identity, err
 		}

@@ -45,7 +45,9 @@ serializer writes it. We took it off the wire — see
 > configured client and user. A lock handle is shared within one principal, so
 > any authenticated socket that presents another socket's lock handle adopts
 > that socket's backend session and cookie jar. This matches the JS bridge;
-> run one bridge per person if callers must not share editing contexts.
+> run one bridge per person if callers must not share editing contexts. In
+> demo mode a claimed identity proves nothing, so demo sessions are never
+> shared across sockets, unlike the JS bridge.
 
 > ## 🎉 The fast serializer is decoded — records, types, and the compression
 >

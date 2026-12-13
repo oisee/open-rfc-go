@@ -72,7 +72,7 @@ func TestLogoffDeadlineAndNoRetry(t *testing.T) {
 func TestEditingHandleShapeOwnershipAndDisconnect(t *testing.T) {
 	sessions := NewADTSessions()
 	owner, other := NewADTSession(&http.Client{}), NewADTSession(&http.Client{})
-	identity := LogonIdentity{User: "DEVELOPER", Client: "001"}
+	identity := principalOf(LogonIdentity{User: "DEVELOPER", Client: "001"}, true)
 	target, _ := url.Parse("http://backend/object?_action=LOCK")
 	decoded := map[string]any{"REQUEST_LINE": map[string]any{"METHOD": "POST"}}
 	for _, handle := range []string{strings.Repeat("a", 39), strings.Repeat("g", 40), strings.Repeat("a", 41)} {
@@ -96,5 +96,44 @@ func TestEditingHandleShapeOwnershipAndDisconnect(t *testing.T) {
 	selected, _ = sessions.selectSession(other, handle, identity)
 	if selected != other || len(sessions.handles) != 0 {
 		t.Fatal("closed owner retained or reacquired a handle")
+	}
+}
+
+func TestEditingHandleRequiresAuthenticatedSamePrincipal(t *testing.T) {
+	sessions := NewADTSessions()
+	owner, other := NewADTSession(&http.Client{}), NewADTSession(&http.Client{})
+	target, _ := url.Parse("http://backend/object?_action=LOCK")
+	decoded := map[string]any{"REQUEST_LINE": map[string]any{"METHOD": "POST"}}
+	handle := strings.Repeat("ab", 20)
+	body := []byte("<LOCK_HANDLE>" + handle + "</LOCK_HANDLE>")
+	developer := LogonIdentity{User: "DEVELOPER", Client: "001"}
+	// A claimed identity is never recorded, so nothing can adopt it.
+	sessions.record(owner, nil, principalOf(developer, false), target, decoded, body)
+	if len(sessions.handles) != 0 {
+		t.Fatal("unauthenticated lock recorded")
+	}
+	sessions.record(owner, nil, principalOf(developer, true), target, decoded, body)
+	for _, who := range []adtPrincipal{
+		principalOf(developer, false),
+		principalOf(LogonIdentity{User: "OTHERUSER", Client: "001"}, true),
+		principalOf(LogonIdentity{User: "DEVELOPER", Client: "002"}, true),
+	} {
+		selected, _ := sessions.selectSession(other, handle, who)
+		selected.pending.Done()
+		if selected != other {
+			t.Fatalf("%+v adopted the owner's session", who)
+		}
+	}
+	selected, _ := sessions.selectSession(other, handle, principalOf(developer, true))
+	selected.pending.Done()
+	if selected != owner {
+		t.Fatal("authenticated principal did not adopt")
+	}
+	// Adoption also checks the caller, not only what record admitted.
+	sessions.handles[handle] = editingOwner{owner, principalOf(developer, false)}
+	selected, _ = sessions.selectSession(other, handle, principalOf(developer, false))
+	selected.pending.Done()
+	if selected != other {
+		t.Fatal("unauthenticated caller adopted an unauthenticated entry")
 	}
 }

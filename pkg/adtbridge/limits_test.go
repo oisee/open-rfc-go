@@ -306,10 +306,15 @@ func TestLockHandlesAcrossConnections(t *testing.T) {
 		fmt.Fprint(w, "ctx-"+id)
 	}))
 	defer backend.Close()
-	addr := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}})
+	// Adoption needs an authenticated principal; static auth without a client
+	// restriction admits the same user in two clients. A different user is
+	// refused at logon, and the unit test pins user mismatch.
+	authenticated := staticOptions(backend.URL)
+	authenticated.RFCClient = ""
+	addr := bridgeAddress(t, authenticated)
 	one := loggedClient(t, addr, "DEVELOPER", "001")
 	two := loggedClient(t, addr, "DEVELOPER", "001")
-	foreign := loggedClient(t, addr, "OTHERUSER", "001")
+	foreign := loggedClient(t, addr, "DEVELOPER", "003")
 	otherClient := loggedClient(t, addr, "DEVELOPER", "002")
 	callBody(t, one, "GET", "/state", "ctx-1")
 	callBody(t, two, "GET", "/state", "ctx-2")
@@ -330,7 +335,7 @@ func TestLockHandlesAcrossConnections(t *testing.T) {
 	callBody(t, two, "PUT", held, "ctx-2")
 	// A handle belongs to this listener, never to another bridge instance.
 	callBody(t, one, "POST", lock, "<LOCK_HANDLE>"+handle+"</LOCK_HANDLE>")
-	separate := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}})
+	separate := bridgeAddress(t, authenticated)
 	outsider := loggedClient(t, separate, "DEVELOPER", "001")
 	callBody(t, outsider, "GET", "/state", "ctx-5")
 	callBody(t, outsider, "PUT", held, "ctx-5")
@@ -383,11 +388,13 @@ func TestDisconnectWaitsForPendingBackendWork(t *testing.T) {
 				}
 			}
 			defer unblock()
-			addr := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}, Log: func(f string, a ...any) {
+			o := staticOptions(backend.URL)
+			o.Log = func(f string, a ...any) {
 				if strings.HasSuffix(fmt.Sprintf(f, a...), " gone") {
 					gone <- struct{}{}
 				}
-			}})
+			}
+			addr := bridgeAddress(t, o)
 			owner := loggedClient(t, addr, "DEVELOPER", "001")
 			borrower := loggedClient(t, addr, "DEVELOPER", "001")
 			pending := owner
@@ -478,7 +485,7 @@ func TestSharedContextSerializesCookieAndCSRFRotation(t *testing.T) {
 		}
 	}
 	defer unblock()
-	addr := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}})
+	addr := bridgeAddress(t, staticOptions(backend.URL))
 	owner := loggedClient(t, addr, "DEVELOPER", "001")
 	two := loggedClient(t, addr, "DEVELOPER", "001")
 	three := loggedClient(t, addr, "DEVELOPER", "001")
@@ -571,4 +578,58 @@ func TestExplicitSessiontypeIsPreserved(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Demo logons claim an identity without proving it, so a known lock handle
+// must not carry an unauthenticated caller into another socket's cookie jar
+// and CSRF token. Classic demo callers share the backend identity and are
+// held to the same rule.
+func TestDemoNeverAdoptsAnotherConnectionsSession(t *testing.T) {
+	const handle = "cccccccccccccccccccccccccccccccccccccccc"
+	var next atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, _ := r.Cookie("ctx")
+		id := ""
+		if cookie != nil {
+			id = cookie.Value
+		}
+		if id == "" {
+			id = fmt.Sprint(next.Add(1))
+			http.SetCookie(w, &http.Cookie{Name: "ctx", Value: id, Path: "/"})
+		}
+		if r.Header.Get("X-CSRF-Token") == "fetch" {
+			w.Header().Set("X-CSRF-Token", "token-"+id)
+			return
+		}
+		if r.URL.Query().Get("_action") == "LOCK" {
+			fmt.Fprint(w, "<LOCK_HANDLE>"+handle+"</LOCK_HANDLE>")
+			return
+		}
+		fmt.Fprint(w, "ctx-"+id)
+	}))
+	defer backend.Close()
+	addr := bridgeAddress(t, Options{Backend: Backend{URL: backend.URL}})
+	victim := loggedClient(t, addr, "DEVELOPER", "001")
+	claimant := loggedClient(t, addr, "DEVELOPER", "001")
+	callBody(t, victim, "GET", "/state", "ctx-1")
+	callBody(t, claimant, "GET", "/state", "ctx-2")
+	callBody(t, victim, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+handle+"</LOCK_HANDLE>")
+	callBody(t, claimant, "PUT", "/object?lockHandle="+handle, "ctx-2")
+	callBody(t, victim, "PUT", "/object?lockHandle="+handle, "ctx-1")
+
+	classic := func() net.Conn {
+		c := dialBridge(t, addr)
+		for _, b := range [][]byte{make([]byte, 64), appc(3, 1444)} {
+			send(t, c, b)
+			if _, err := receive(c); err != nil {
+				t.Fatalf("demo CPIC-init refused: %v", err)
+			}
+		}
+		return c
+	}
+	first, second := classic(), classic()
+	callBody(t, first, "GET", "/state", "ctx-3")
+	callBody(t, second, "GET", "/state", "ctx-4")
+	callBody(t, first, "POST", "/object?_action=LOCK", "<LOCK_HANDLE>"+handle+"</LOCK_HANDLE>")
+	callBody(t, second, "PUT", "/object?lockHandle="+handle, "ctx-4")
 }
