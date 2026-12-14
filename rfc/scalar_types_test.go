@@ -20,6 +20,8 @@ func TestScalarTypeDelegation(t *testing.T) {
 		{"FLOAT", classicrfc.FunintParameter{ParameterName: "F", Exid: "F", InternalLength: 8}, float64(3.5), float64(3.5)},
 		{"INT8", classicrfc.FunintParameter{ParameterName: "L", Exid: "8", InternalLength: 8}, int64(1234567890123), int64(1234567890123)},
 		{"DATE", classicrfc.FunintParameter{ParameterName: "D", Exid: "D", InternalLength: 16}, "20260820", "20260820"},
+		// A flag typed with a data element (STMS_FLAG) arrives without an EXID.
+		{"FLAG without EXID", classicrfc.FunintParameter{ParameterName: "IV_MONITOR", Exid: "", InternalLength: 0}, "X", "X"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
