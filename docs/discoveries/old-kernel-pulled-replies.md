@@ -81,20 +81,22 @@ interface on that release does not declare them. A missing output now decodes
 as "not reported": an empty `RemoteCall`, false flags, zero resumable
 exceptions. `PARAMS` stays mandatory.
 
-## 4. RFC_METADATA_GET can end the conversation (observation only)
+## 4. RFC_METADATA_GET can end the conversation
 
 On SAP_BASIS 700, `RFC_METADATA_GET` (DEEP) for `SIW_RFC_READ_REPORT` ends in an
 ABAP runtime error. The reply carries APPC rc 18 and the text
 `MESSAGE_TYPE_UNKNOWN` (program `SAPLRFC_METADATA`). The server deallocates the
-conversation before the client has sent the call itself. These changes leave
-that case alone: a conversation the server ends during a metadata lookup is
-the subject of open PR #9.
+conversation before the client has sent the call itself. Since #9 such a
+lookup fails the call with its own error instead of going on to encode on the
+dead conversation.
 
-Also open: the flat path cannot describe a table type whose line is a data
-element (`SIW_TAB_CODE`, line `SIW_DTE_CODE`), so `SIW_RFC_READ_REPORT` fails
-on both kernels with the same flat-path error. On 753 `RFC_METADATA_GET` does
-not dump, and why the call still ends on the flat path there has not been
-investigated.
+The flat path cannot describe a table type whose line is a data element
+(`SIW_TAB_CODE`, line `SIW_DTE_CODE`). For an exported parameter of that shape
+the client now builds the type graph from `RFC_GET_STRUCTURE_DEFINITION` and
+does not send `RFC_METADATA_GET`; on 753 the graph had also been dropped
+because of a `LIKE` row. Both are described in
+[like-field-parameter-metadata.md](like-field-parameter-metadata.md). Any other
+shape still goes to `RFC_METADATA_GET`.
 
 ## 5. Kernel 753 refuses a logon in code page 1100
 

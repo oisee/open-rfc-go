@@ -9,7 +9,8 @@ decoded captures.
 `SIW_RFC_READ_REPORT` returns a report's source in `E_TAB_CODE`, an exporting
 table type (`SIW_TAB_CODE`, EXID `h`) whose line is the data element
 `SIW_DTE_CODE` (CHAR 255). A table type has no fixed-width form, so the client
-needs the `RFC_METADATA_GET` (DEEP) type graph for it.
+needs a type graph for it; before the change in the last section it could take
+that graph only from `RFC_METADATA_GET` (DEEP).
 
 The call itself succeeded on the wire. Decoding its result failed with:
 
