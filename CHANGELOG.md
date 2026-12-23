@@ -14,6 +14,10 @@ against the live A4H test system (SAP_BASIS 793). Detailed wire findings live in
   Kernel 753 states only the text. A reply that does not decode names the rule
   it broke and its field tags and lengths, without values.
 
+- `internal/cpic`: a refused logon in code page 1100 may carry `0x0450` (3 bytes)
+  after the code page. The reply was dropped as "invalid preamble", and SAP's
+  message with it.
+
 - `internal/value`: a packed field of all zero bytes, which has no sign nibble,
   decodes as zero instead of failing the whole response. It is what a field the
   ABAP side never initialised looks like, and SAP GUI shows it as 0. The same

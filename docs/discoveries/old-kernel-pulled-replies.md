@@ -114,3 +114,8 @@ four-digit code page outside the UTF-16 family (`41xx`) fails closed, and so
 does a UTF-16 refusal that carries the optional controls, because neither has
 been observed. The caller now sees SAP's own message, "Name or password is
 incorrect (repeat logon)", instead of "invalid preamble".
+
+Another system adds a fourth control, `0x0450` (3 bytes), right after the code
+page; its kernel release is not known. The success grammar carries it at 6
+bytes. It is accepted under the same rules. Only the tags and lengths of that
+reply were recorded, not its values.

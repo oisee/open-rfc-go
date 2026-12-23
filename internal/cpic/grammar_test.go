@@ -331,6 +331,26 @@ func TestGrammarErrorRejectionWithOptionalControlsSingleByte(t *testing.T) {
 	}
 }
 
+// Some systems add 0x0450 after the code page. The shape is the one a live
+// refusal of a user that does not exist was reported with.
+func TestGrammarErrorRejectionWith0450SingleByte(t *testing.T) {
+	const (
+		msg   = "Name or password is incorrect (repeat logon)"
+		shape = errorPrefixHex + " 0x0103/4 0x0106/11 0x0161/1 0x0016/4=1100 0x0450/3 0x0007/15 0x0020/46 0x0021/10" +
+			" 0x0018/14 0x0008/13 0x0011/1 0x0013/4 0x0012/4 0x0006/19 0x0130/8 0x0500/0 0x0402/44 0xffff/0 +2"
+	)
+	base := kernel753RefusalFields(t, []byte(msg), []byte("1100"))
+	base[12] = gfield(TagDestination, 19)
+	reply := respG(t, append(append(clone(base[:4]), gfield(Tag(0x0450), 3)), base[4:]...), errorPrefixHex)
+	if got := LogonResponseShape(reply); got != shape {
+		t.Fatalf("shape = %q, want %q", got, shape)
+	}
+	d, err := DecodeInitialLogonResponse(reply)
+	if err != nil || d.Success || d.Rejection == nil || d.Rejection.Text != msg {
+		t.Fatalf("decoded = %+v, %v", d, err)
+	}
+}
+
 // The optional controls were observed only in a code page 1100 refusal; a
 // UTF-16 refusal carrying them is unobserved and keeps failing closed.
 func TestGrammarErrorRejectionOptionalControlsOnlyInSingleByteReply(t *testing.T) {
@@ -397,6 +417,7 @@ func TestGrammarErrorPreambleRejectsMalformedControls(t *testing.T) {
 		{"unknown control", insertAt(6, gfield(Tag(0x0999), 4))},
 		{"0x0020 at the UTF-16 width", replace(5, gfield(Tag(0x0020), 92))},
 		{"0x0021 at a wrong width", replace(6, gfield(Tag(0x0021), 11))},
+		{"0x0450 at the UTF-16 width", insertAt(4, gfield(Tag(0x0450), 6))},
 		{"logon status of two bytes", replace(2, gfield(TagLogonStatus, 2))},
 		{"optional control before the capabilities", insertAt(1, gfield(Tag(0x0021), 10))},
 		{"optional control after ResponseStart", append(without(6)[:14], append([]Field{gfield(Tag(0x0021), 10)}, without(6)[14:]...)...)},

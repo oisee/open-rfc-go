@@ -40,15 +40,17 @@ var initialErrorPreambleTags = []uint16{
 
 // initialErrorPreambleOptionalTags are the controls observed inside the error
 // preamble of a code page 1100 refusal (kernel 753, SAP_BASIS 750), with their
-// exact widths: 0x0161 after the capabilities, 0x0020/0x0021 after the client
-// address (the success grammar carries the latter two at 92/20 bytes; the
-// single-byte refusal at 46/10). Each may appear at most once, after the
+// exact widths: 0x0161 after the capabilities, 0x0450 after the code page on
+// some systems, 0x0020/0x0021 after the client address (the success grammar
+// carries the latter three at 6/92/20 bytes; the single-byte refusal at
+// 3/46/10). Each may appear at most once, after the
 // capabilities and before ResponseStart. A UTF-16 refusal carrying them has
 // not been observed, so there they stay unsupported.
 var initialErrorPreambleOptionalTags = map[uint16]int{
-	uint16(TagLogonStatus): 1,
-	0x0020:                 46,
-	0x0021:                 10,
+	uint16(TagLogonStatus):    1,
+	initialCpicUnresolved0450: 3,
+	0x0020:                    46,
+	0x0021:                    10,
 }
 
 // matchErrorPreamble checks that the required preamble tags appear in order
