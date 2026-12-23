@@ -160,6 +160,11 @@ type DecodeOptions struct {
 	MaxControlCount           *int
 	MaxFieldCount             *int
 	AdditionalAllowedTags     []uint16
+	// SingleByteText decodes text facts as SAP code page 1100 (ISO 8859-1,
+	// one byte per character) instead of UTF-16LE. A kernel 753 gateway
+	// answers a refused initial logon in code page 1100 before any Unicode
+	// session exists; set this only for a reply that states that code page.
+	SingleByteText bool
 }
 
 // ProtocolError reports a structurally invalid or ambiguous envelope, carrying
@@ -189,6 +194,27 @@ func boundedInteger(value, minimum, maximum int, field string) error {
 		return fmt.Errorf("rfcerr: %s must be an integer in %d..%d", field, minimum, maximum)
 	}
 	return nil
+}
+
+// decodeStrictSingleByte decodes an SAP code page 1100 (ISO 8859-1) text fact,
+// one byte per rune, with the UTF-16LE path's size and NUL rules. C0 and C1
+// control bytes have no place in a message text and are refused rather than
+// carried through.
+func decodeStrictSingleByte(value []byte, tag uint16, maximumByteLength int) (string, error) {
+	if len(value) > maximumByteLength {
+		return "", protocolError("RFC_ERROR_ENVELOPE_TEXT_TOO_LARGE", fmt.Sprintf("RFCPRO error fact %s exceeds the configured text limit", tagText(tag)))
+	}
+	runes := make([]rune, 0, len(value))
+	for _, b := range value {
+		if b == 0 {
+			return "", protocolError("RFC_ERROR_ENVELOPE_EMBEDDED_NUL", fmt.Sprintf("RFCPRO error fact %s contains NUL", tagText(tag)))
+		}
+		if b < 0x20 || (b >= 0x7f && b <= 0x9f) {
+			return "", protocolError("RFC_ERROR_ENVELOPE_CONTROL_BYTE", fmt.Sprintf("RFCPRO error fact %s contains a control byte", tagText(tag)))
+		}
+		runes = append(runes, rune(b))
+	}
+	return strings.TrimRight(string(runes), " "), nil
 }
 
 func decodeStrictUTF16LE(value []byte, tag uint16, maximumByteLength int) (string, error) {
@@ -328,7 +354,13 @@ func Decode(fields []Field, options DecodeOptions) (Envelope, error) {
 			}
 			totalTextByteLength += len(value)
 			present[tag] = true
-			decoded, err := decodeStrictUTF16LE(value, tag, maxTextByteLength)
+			var decoded string
+			var err error
+			if options.SingleByteText {
+				decoded, err = decodeStrictSingleByte(value, tag, maxTextByteLength)
+			} else {
+				decoded, err = decodeStrictUTF16LE(value, tag, maxTextByteLength)
+			}
 			if err != nil {
 				return zero, err
 			}

@@ -20,10 +20,12 @@
 package cpic
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -180,6 +182,41 @@ func ParseStageOf(err error) string {
 		return "structural"
 	}
 	return ""
+}
+
+// maxShapeFields bounds LogonResponseShape; a refusal seen so far has 17 fields.
+const maxShapeFields = 64
+
+// LogonResponseShape describes an initial-logon reply without its values, for a
+// reply that did not decode: the prefix, then the tag and byte length of each
+// field as far as the chain decodes, at most maxShapeFields of them. The prefix
+// is shown only when it starts as every known one does, so that it is protocol
+// and not text. The only value shown is a code page of four digits, because the
+// grammar depends on it.
+func LogonResponseShape(data []byte) string {
+	n := len(initialResponsePrefix)
+	if len(data) < n || !bytes.HasPrefix(data, initialResponsePrefix[:7]) {
+		return fmt.Sprintf("%d bytes with an unknown prefix", len(data))
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%x", data[:n])
+	decoded, err := DecodeFieldChainPrefix(data[n:], uint16(TagStart), uint16(TagEnd), FieldChainLimits{})
+	if err != nil {
+		fmt.Fprintf(&b, " and %d bytes that are no field chain", len(data)-n)
+		return b.String()
+	}
+	for i, f := range decoded.Fields {
+		if i == maxShapeFields {
+			fmt.Fprintf(&b, " and %d more fields", len(decoded.Fields)-i)
+			break
+		}
+		fmt.Fprintf(&b, " %s/%d", tagText(f.Tag), len(f.Value))
+		if f.Tag == uint16(TagSystemCodePage) && len(f.Value) == 4 && allDigits(f.Value) {
+			fmt.Fprintf(&b, "=%s", f.Value)
+		}
+	}
+	fmt.Fprintf(&b, " +%d", len(data)-n-decoded.BytesConsumed) // the trailer, 2 bytes
+	return b.String()
 }
 
 func failParse(stage, msg string) error {

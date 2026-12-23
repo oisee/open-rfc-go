@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/oisee/open-rfc-go/internal/client"
 	"github.com/oisee/open-rfc-go/internal/lifecycle"
 	"github.com/oisee/open-rfc-go/internal/pool"
 	"github.com/oisee/open-rfc-go/internal/rfcerr"
@@ -53,6 +54,48 @@ func translate(err error) error {
 		return err
 	}
 	return err
+}
+
+// LogonError is a logon that SAP answered without logging on. It wraps
+// ErrLogonRejected; recover it with errors.As. A logon that failed before a
+// reply arrived has no LogonError, only ErrLogonRejected.
+type LogonError struct {
+	// MessageClass, MessageType and MessageNumber identify SAP's message, for
+	// example 00, E, 152 for a wrong name or password. They are empty when the
+	// reply states only Text, as kernel 753 does.
+	MessageClass  string
+	MessageType   string
+	MessageNumber string
+	// Text is SAP's message in the logon language.
+	Text string
+	// UndecodedRule names the rule broken by a reply that could not be decoded,
+	// and UndecodedShape is that reply's field tags and lengths, without values.
+	// Whether SAP refused the credentials is then unknown.
+	UndecodedRule  string
+	UndecodedShape string
+
+	msg string
+}
+
+func (e *LogonError) Error() string { return e.msg }
+func (e *LogonError) Unwrap() error { return ErrLogonRejected }
+
+// logonError puts a failed logon under ErrLogonRejected, as a *LogonError when
+// SAP answered it.
+func logonError(err error) error {
+	var reply *client.LogonReplyError
+	if !errors.As(err, &reply) {
+		return fmt.Errorf("%w: %v", ErrLogonRejected, err)
+	}
+	e := &LogonError{
+		UndecodedRule:  reply.Rule,
+		UndecodedShape: reply.Shape,
+		msg:            fmt.Sprintf("%v: %v", ErrLogonRejected, err),
+	}
+	if r := reply.Rejection; r != nil {
+		e.MessageClass, e.MessageType, e.MessageNumber, e.Text = r.MessageClass, r.MessageType, r.MessageNumber, r.Text
+	}
+	return e
 }
 
 // ExceptionKind classifies an ABAP-side failure.
