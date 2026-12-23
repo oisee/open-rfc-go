@@ -44,6 +44,24 @@ import (
 // ErrSession reports a session-level protocol or state error.
 var ErrSession = errors.New("client: cpic session")
 
+// LogonReplyError is a logon reply that did not log on. It wraps ErrSession.
+type LogonReplyError struct {
+	// Rejection is SAP's refusal, nil when the reply states none or did not
+	// decode. Kernel 753 states only the text; the message class, type and
+	// number are then empty.
+	Rejection *cpic.Rejection
+	// Rule names the grammar rule a reply broke that did not decode, and Shape
+	// is that reply without its values (cpic.LogonResponseShape). Whether SAP
+	// refused the credentials is then unknown.
+	Rule  string
+	Shape string
+
+	msg string
+}
+
+func (e *LogonReplyError) Error() string { return ErrSession.Error() + ": " + e.msg }
+func (e *LogonReplyError) Unwrap() error { return ErrSession }
+
 // Transport is the byte-record transport a session drives.
 type Transport interface {
 	Send(payload []byte) error
@@ -377,19 +395,23 @@ func (s *Session) LogonAndPing(ctx context.Context, opts LogonOptions) error {
 		// Name the grammar rule: on an unfamiliar kernel it says which
 		// coordinate the reply did not satisfy. Field values stay out of the
 		// error, since the reply echoes user, client and host.
-		if rule := cpic.StructureRuleOf(err); rule != "" {
-			return fmt.Errorf("%w: CPIC logon response is malformed (rule %s): %v", ErrSession, rule, err)
+		reply := &LogonReplyError{Rule: cpic.StructureRuleOf(err), Shape: cpic.LogonResponseShape(response)}
+		if reply.Rule != "" {
+			reply.msg = fmt.Sprintf("CPIC logon response is malformed (rule %s): %v", reply.Rule, err)
+			return reply
 		}
-		return fmt.Errorf("%w: CPIC logon response is malformed: %v", ErrSession, err)
+		reply.Rule = cpic.ParseStageOf(err)
+		reply.msg = fmt.Sprintf("CPIC logon response is malformed: %v", err)
+		return reply
 	}
 	if !decoded.Success {
+		reply := &LogonReplyError{Rejection: decoded.Rejection, msg: "SAP rejected the initial CPIC logon"}
 		if decoded.Rejection != nil && decoded.Rejection.Text != "" {
-			return fmt.Errorf("%w: SAP rejected logon: %s", ErrSession, decoded.Rejection.Text)
+			reply.msg = "SAP rejected logon: " + decoded.Rejection.Text
+		} else if decoded.Status != nil {
+			reply.msg = fmt.Sprintf("SAP rejected logon with status %d", *decoded.Status)
 		}
-		if decoded.Status != nil {
-			return fmt.Errorf("%w: SAP rejected logon with status %d", ErrSession, *decoded.Status)
-		}
-		return fmt.Errorf("%w: SAP rejected the initial CPIC logon", ErrSession)
+		return reply
 	}
 	s.cpicSessionID = sessionID
 	s.authenticated = true

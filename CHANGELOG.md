@@ -7,6 +7,13 @@ against the live A4H test system (SAP_BASIS 793). Detailed wire findings live in
 
 ## Unreleased
 
+- `rfc.LogonError`: a logon that SAP answered without logging on is a typed
+  error with SAP's message class, type, number and text, under
+  `ErrLogonRejected` as before and with the same error text. A caller can tell
+  a wrong password (message 00 152) from a locked user without matching text.
+  Kernel 753 states only the text. A reply that does not decode names the rule
+  it broke and its field tags and lengths, without values.
+
 - `internal/value`: a packed field of all zero bytes, which has no sign nibble,
   decodes as zero instead of failing the whole response. It is what a field the
   ABAP side never initialised looks like, and SAP GUI shows it as 0. The same

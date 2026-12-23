@@ -121,7 +121,7 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 			Language: d.Language,
 		}); err != nil {
 			_ = sess.Close()
-			return nil, fmt.Errorf("%w: %v", ErrLogonRejected, err)
+			return nil, logonError(err)
 		}
 		return lifecycle.Wrap(sess), nil
 	}

@@ -409,4 +409,43 @@ func TestGrammarErrorPreambleRejectsMalformedControls(t *testing.T) {
 	}
 }
 
+func TestLogonResponseShapeShowsNoValues(t *testing.T) {
+	refusal := respG(t, kernel753RefusalFields(t, []byte("SENTINEL"), []byte("1100")), errorPrefixHex)
+	got := LogonResponseShape(refusal)
+	for _, want := range []string{errorPrefixHex + " 0x0103/4", " 0x0016/4=1100", " 0x0020/46", " 0x0402/8", " 0xffff/0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("shape %q lacks %q", got, want)
+		}
+	}
+	if strings.Contains(got, "SENTINEL") {
+		t.Errorf("shape shows a value: %q", got)
+	}
+	if !strings.HasSuffix(got, " 0xffff/0 +2") || !strings.HasSuffix(LogonResponseShape(append(clone2(refusal), 1, 2, 3)), " 0xffff/0 +5") {
+		t.Errorf("shape does not count the bytes after the chain: %q", got)
+	}
+	for name, c := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"empty":          {nil, "0 bytes with an unknown prefix"},
+		"short":          {refusal[:5], "5 bytes with an unknown prefix"},
+		"text as prefix": {utf16leBytes("SENTINEL"), "16 bytes with an unknown prefix"},
+		"truncated":      {refusal[:40], errorPrefixHex + " and 28 bytes that are no field chain"},
+	} {
+		if got := LogonResponseShape(c.data); got != c.want {
+			t.Errorf("%s: shape = %q, want %q", name, got, c.want)
+		}
+	}
+	many := make([]Field, 1000)
+	for i := range many {
+		many[i] = gfield(Tag(0x0402), 0)
+	}
+	got = LogonResponseShape(respG(t, append(many, gfield(TagEnd, 0)), errorPrefixHex))
+	if len(got) > 1024 || !strings.Contains(got, " and 937 more fields") {
+		t.Errorf("shape of 1001 fields has %d bytes: %q", len(got), got)
+	}
+}
+
+func clone2(b []byte) []byte { return append([]byte(nil), b...) }
+
 var _ = strings.Contains
